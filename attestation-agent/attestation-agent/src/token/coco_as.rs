@@ -6,29 +6,24 @@
 use crate::config::coco_as::CoCoASConfig;
 
 use anyhow::*;
-use attester::{BoxedAttester, detect_tee_type};
+use attester::BoxedAttester;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use kbs_types::Tee;
 
-#[derive(Default)]
 pub struct CoCoASTokenGetter {
     as_uri: String,
+    attester: BoxedAttester,
+    tee: String,
 }
 
 impl CoCoASTokenGetter {
     pub async fn get_token(&self) -> Result<Vec<u8>> {
-        let primary_tee = detect_tee_type();
-        let attester = BoxedAttester::try_from(primary_tee)?;
-        let evidence = attester.get_evidence(vec![]).await?;
-
-        let tee_string = serde_json::to_string(&primary_tee)?
-            .trim_end_matches('"')
-            .trim_start_matches('"')
-            .to_string();
+        let evidence = self.attester.get_evidence(vec![]).await?;
 
         let request_body = serde_json::json!({
             "verification_requests": [{
-                "tee": tee_string,
+                "tee": self.tee,
                 "evidence": URL_SAFE_NO_PAD.encode(serde_json::to_string(&evidence)?.as_bytes()),
             }],
             "policy_ids": [],
@@ -59,9 +54,17 @@ impl CoCoASTokenGetter {
 }
 
 impl CoCoASTokenGetter {
-    pub fn new(config: &CoCoASConfig) -> Self {
-        Self {
+    pub fn new(config: &CoCoASConfig, primary_tee: Tee) -> Result<Self> {
+        let tee = serde_json::to_string(&primary_tee)?
+            .trim_end_matches('"')
+            .trim_start_matches('"')
+            .to_string();
+        let attester = BoxedAttester::try_from(primary_tee)?;
+
+        Ok(Self {
             as_uri: config.url.clone(),
-        }
+            attester,
+            tee,
+        })
     }
 }
