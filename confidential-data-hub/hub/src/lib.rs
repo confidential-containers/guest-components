@@ -11,11 +11,11 @@ pub use api::*;
 
 pub mod hub;
 
-pub mod auth;
-
 pub mod config;
 pub use config::*;
 
 pub mod image;
+pub mod auth;
+pub mod kbc;
 pub mod secret;
 pub mod storage;
