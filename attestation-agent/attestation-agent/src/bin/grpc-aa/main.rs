@@ -19,19 +19,19 @@ shadow!(build);
 
 const DEFAULT_ATTESTATION_AGENT_ADDR: &str = "127.0.0.1:50002";
 
-const FEATURE_INFO: &str = include_str!(concat!(env!("OUT_DIR"), "/version"));
 const DIRTY_SUFFIX: &str = if build::GIT_CLEAN { "" } else { " (dirty)" };
-const VERSION: &str = concatcp!(
-    build::LAST_TAG,
-    "-",
-    build::SHORT_COMMIT,
-    DIRTY_SUFFIX,
+const VERSION_HEADER: &str = concatcp!(build::LAST_TAG, "-", build::SHORT_COMMIT, DIRTY_SUFFIX);
+const ATTESTERS_DISPLAY: &str = const_str::join!(attester::get_supported_attesters(), ", ");
+const VERSION_MESSAGE: &str = concatcp!(
+    VERSION_HEADER,
+    "\nsupported attesters: ",
+    ATTESTERS_DISPLAY,
     "\n",
-    FEATURE_INFO
+    include_str!(concat!(env!("OUT_DIR"), "/token_plugins"))
 );
 
 #[derive(Debug, Parser)]
-#[command(author, version = VERSION)]
+#[command(author, version = VERSION_MESSAGE)]
 struct Cli {
     /// Attestation gRPC Unix socket addr.
     ///
@@ -78,7 +78,7 @@ pub async fn main() -> Result<()> {
 \_| |_/ \__| \__|\___||___/ \__|\__,_| \__||_| \___/ |_| |_|    \_| |_/ \__, | \___||_| |_| \__|
                                                                          __/ |                  
                                                                         |___/                                                                  
-version: {VERSION}
+version: {VERSION_MESSAGE}
 buildtime: {}
 loglevel: {env_filter}
 rpc: grpc
