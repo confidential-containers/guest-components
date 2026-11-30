@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use attestation_agent::config::aa_kbc_params::AaKbcParams;
 use jose_jwk::Jwk;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use std::{env, path::Path};
@@ -12,9 +13,13 @@ use base64::{
     Engine,
 };
 use clap::{Args, Parser, Subcommand};
-use confidential_data_hub::secret::{
-    layout::{envelope::EnvelopeSecret, vault::VaultSecret},
-    Secret, SecretContent, VERSION,
+use confidential_data_hub::{
+    key_resolver::{KbcClient, KeyResolver, KmsClient},
+    secret::{
+        layout::{envelope::EnvelopeSecret, vault::VaultSecret},
+        Secret, SecretContent, VERSION,
+    },
+    KbcConfig, KmsConfig, DEFAULT_AA_SOCKET_ADDR,
 };
 use crypto::WrapType;
 #[cfg(feature = "aliyun")]
@@ -126,7 +131,8 @@ struct VaultCommand {
     #[arg(short, long)]
     provider: String,
 
-    /// Additional settings for the provider (as JSON dictionary)
+    /// Deprecated: ignored. KMS client settings are configured in the
+    /// `[kms]` section of the CDH config instead.
     #[arg(long)]
     provider_settings: Option<String>,
 
@@ -205,14 +211,38 @@ async fn unseal_secret(unseal_args: &UnsealArgs) {
         .trim()
         .to_string();
 
-    let secret = Secret::from_signed_base64_string(secret_string, unseal_args.skip_verification)
+    let kbc_config = match &unseal_args.aa_kbc_params {
+        Some(aa_kbc_params) => {
+            let params = AaKbcParams::try_from(aa_kbc_params.clone())
+                .expect("Failed to parse AA_KBC_PARAMS.");
+            KbcConfig::from_aa_kbc_params(params).expect("Failed to parse AA_KBC_PARAMS.")
+        }
+        None => {
+            warn!("No AA_KBC_PARAMS provided, using default offline_fs_kbc.");
+            KbcConfig::OfflineFs {}
+        }
+    };
+    let kbc_client = KbcClient::new(&kbc_config, DEFAULT_AA_SOCKET_ADDR)
         .await
-        .expect("Failed to parse secret.");
+        .expect("Failed to create KbcClient.");
+    let key_resolver = KeyResolver::new(kbc_client, None);
+    let secret = Secret::from_signed_base64_string(
+        secret_string,
+        unseal_args.skip_verification,
+        &key_resolver,
+    )
+    .await
+    .expect("Failed to parse secret.");
 
     // Setup secret provider
-    let secret_provider = match secret.r#type {
-        SecretContent::Envelope(ref envelope) => envelope.provider.clone(),
-        SecretContent::Vault(ref vault) => vault.provider.clone(),
+    let (secret_provider, provider_settings) = match secret.r#type {
+        SecretContent::Envelope(ref envelope) => (
+            envelope.provider.clone(),
+            envelope.provider_settings.clone(),
+        ),
+        SecretContent::Vault(ref vault) => {
+            (vault.provider.clone(), vault.provider_settings.clone())
+        }
     };
 
     match secret_provider.as_str() {
@@ -224,18 +254,33 @@ async fn unseal_secret(unseal_args: &UnsealArgs) {
             "AWS_IN_GUEST_KEY_PATH",
             unseal_args.key_path.as_ref().expect("Key Path Required"),
         ),
-        "kbs" => env::set_var(
-            "AA_KBC_PARAMS",
-            unseal_args
-                .aa_kbc_params
-                .as_ref()
-                .expect("aa_kbc_params Required"),
-        ),
         _ => {}
     }
 
-    // Unseal the secret
-    let blob = secret.unseal().await.expect("unseal failed");
+    // Unseal the secret. Unlike in-guest CDH (which takes KMS client settings
+    // from its measured `[kms]` config), this offline CLI still builds the
+    // client from the deprecated settings embedded in the secret.
+    let blob = if secret_provider.eq_ignore_ascii_case("kbs") {
+        secret.unseal(&key_resolver).await.expect("unseal failed")
+    } else {
+        if !provider_settings.is_empty() {
+            warn!(
+                "`provider_settings` embedded in the secret is deprecated; \
+                 in-guest CDH reads KMS client settings from its `[kms]` config section"
+            );
+        }
+        let kms_client = KmsClient::new(KmsConfig {
+            name: secret_provider,
+            settings: provider_settings,
+        })
+        .await
+        .expect("Failed to create KmsClient.");
+        let kbc_client = KbcClient::new(&kbc_config, DEFAULT_AA_SOCKET_ADDR)
+            .await
+            .expect("Failed to create KbcClient.");
+        let key_resolver = KeyResolver::new(kbc_client, Some(kms_client));
+        secret.unseal(&key_resolver).await.expect("unseal failed")
+    };
 
     // Write the unsealed secret to the filesystem
     let output_file_name = Path::new(&format!("{}.unsealed", unseal_args.file_path)).to_owned();
@@ -264,8 +309,7 @@ async fn seal_secret(seal_args: &SealArgs) {
                 .await
                 .expect("failed to read sealed secret");
 
-            let (mut encrypter, provider_settings, provider) =
-                handle_envelope_provider(&env.command).await;
+            let (mut encrypter, provider) = handle_envelope_provider(&env.command).await;
             let mut iv = [0u8; 12];
             rand::rng().fill(&mut iv);
             let mut key = [0u8; 32];
@@ -290,19 +334,21 @@ async fn seal_secret(seal_args: &SealArgs) {
                 wrap_type: WrapType::Aes256Gcm,
                 iv: STANDARD.encode(iv),
                 provider,
-                provider_settings,
+                // Deprecated field, kept empty: the unsealing side reads KMS
+                // client settings from its `[kms]` config section.
+                provider_settings: ProviderSettings::default(),
                 annotations,
             })
         }
         TypeArgs::Vault(args) => {
             println!("Warning: Secrets must be provisioned to provider separately.");
 
-            let provider_settings = match &args.provider_settings {
-                Some(settings_string) => {
-                    serde_json::from_str(settings_string).expect("Provider Settings Malformed")
-                }
-                None => serde_json::Map::new(),
-            };
+            if args.provider_settings.is_some() {
+                warn!(
+                    "`--provider-settings` is deprecated and ignored; configure the \
+                     KMS client in the `[kms]` section of the CDH config instead"
+                );
+            }
 
             let annotations = match &args.annotations {
                 Some(annotations_string) => {
@@ -314,7 +360,7 @@ async fn seal_secret(seal_args: &SealArgs) {
             SecretContent::Vault(VaultSecret {
                 name: args.resource_uri.clone(),
                 provider: args.provider.clone(),
-                provider_settings,
+                provider_settings: ProviderSettings::default(),
                 annotations,
             })
         }
@@ -406,9 +452,7 @@ fn generate_keys(args: &KeygenArgs) {
     );
 }
 
-async fn handle_envelope_provider(
-    args: &EnvelopeArgs,
-) -> (Box<dyn Encrypter>, ProviderSettings, String) {
+async fn handle_envelope_provider(args: &EnvelopeArgs) -> (Box<dyn Encrypter>, String) {
     match args {
         #[cfg(feature = "aliyun")]
         EnvelopeArgs::Ali(arg) => {
@@ -428,10 +472,7 @@ async fn handle_envelope_provider(
                 &cert_pem[..],
             )
             .expect("create aliyun client");
-            let provider_settings = client
-                .export_provider_settings()
-                .expect("aliyun export provider_settings failed");
-            (Box::new(client), provider_settings, "aliyun".into())
+            (Box::new(client), "aliyun".into())
         }
         #[cfg(feature = "aws")]
         EnvelopeArgs::Aws(arg) => {
@@ -453,10 +494,7 @@ async fn handle_envelope_provider(
             let client =
                 AwsKmsClient::new(&arg.region, access_key_id, secret_access_key, session_token)
                     .expect("create aws client");
-            let provider_settings = client
-                .export_provider_settings()
-                .expect("aws export provider_settings failed");
-            (Box::new(client), provider_settings, "aws".into())
+            (Box::new(client), "aws".into())
         }
         _ => {
             panic!("no kms provider is supported, please rebuild the secret cli tool!")

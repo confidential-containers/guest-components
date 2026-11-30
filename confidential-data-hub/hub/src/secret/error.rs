@@ -35,8 +35,11 @@ pub enum SecretError {
     #[error("Signing key error: {0}")]
     BadSigningKey(&'static str),
 
-    #[error("Failed to get key from KMS: {0}")]
-    KmsError(#[from] kms::Error),
+    #[error("key resolver error: {source}")]
+    KeyResolverError {
+        #[source]
+        source: anyhow::Error,
+    },
 
     #[error("IO Operation Failed: {0}")]
     IoError(#[from] std::io::Error),
