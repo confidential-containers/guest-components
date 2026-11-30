@@ -17,12 +17,11 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
 };
-use tracing::{debug, error};
+use tracing::error;
 
-use crate::secret;
 use error::{AliyunError, Result};
 
-use super::SecureMount;
+use super::{KeyError, KeyRequest, ResolvedKeys, SecureMount};
 
 /// Name of the file that contains ossfs password
 const OSSFS_PASSWD_FILE: &str = "ossfs_passwd";
@@ -62,18 +61,8 @@ struct OssParameters {
     pub volume_id: String,
 }
 
+#[derive(Default)]
 pub(crate) struct Oss;
-
-async fn get_plaintext_secret(secret: &str) -> anyhow::Result<String> {
-    if secret.starts_with("sealed.") {
-        debug!("detected sealed secret");
-        let unsealed = secret::unseal_secret(secret.as_bytes()).await?;
-
-        String::from_utf8(unsealed).context("convert to String failed")
-    } else {
-        Ok(secret.into())
-    }
-}
 
 async fn create_random_dir() -> anyhow::Result<String> {
     const NAME_LENGTH: usize = 10;
@@ -95,6 +84,7 @@ impl Oss {
     async fn real_mount(
         &self,
         options: &HashMap<String, String>,
+        keys: &ResolvedKeys,
         _flags: &[String],
         mount_point: &str,
     ) -> Result<()> {
@@ -103,10 +93,19 @@ impl Oss {
 
         let oss_parameter: OssParameters = serde_json::from_str(&parameters)?;
 
-        // unseal secret
-        let plain_ak_id = get_plaintext_secret(&oss_parameter.ak_id).await?;
-        let plain_ak_secret = get_plaintext_secret(&oss_parameter.ak_secret).await?;
-
+        // keys are resolved by the top layer before mounting
+        let plain_ak_id = String::from_utf8(
+            keys.get("ak_id")
+                .ok_or(KeyError::MissingKey("ak_id"))?
+                .to_vec(),
+        )
+        .map_err(AliyunError::Utf8Error)?;
+        let plain_ak_secret = String::from_utf8(
+            keys.get("ak_secret")
+                .ok_or(KeyError::MissingKey("ak_secret"))?
+                .to_vec(),
+        )
+        .map_err(AliyunError::Utf8Error)?;
         // create temp directory to store metadata for this mount operation
         let tempdir = tempfile::tempdir()?;
 
@@ -170,8 +169,10 @@ impl Oss {
                 }
             }
 
-            // get the gocryptfs password
-            let plain_passwd = get_plaintext_secret(&oss_parameter.enc_passwd).await?;
+            // gocryptfs password, resolved by the top layer
+            let plain_passwd = keys
+                .get("enc_passwd")
+                .ok_or(KeyError::MissingKey("enc_passwd"))?;
 
             // create gocryptfs passwd file
             let mut gocryptfs_passwd_path = tempdir.path().to_owned();
@@ -179,7 +180,7 @@ impl Oss {
             let gocryptfs_passwd_path = gocryptfs_passwd_path.to_string_lossy().to_string();
             let mut gocryptfs_passwd = fs::File::create(&gocryptfs_passwd_path).await?;
 
-            gocryptfs_passwd.write_all(plain_passwd.as_bytes()).await?;
+            gocryptfs_passwd.write_all(plain_passwd).await?;
             gocryptfs_passwd.sync_all().await?;
             drop(gocryptfs_passwd);
 
@@ -247,6 +248,30 @@ impl Oss {
 
 #[async_trait]
 impl SecureMount for Oss {
+    /// Declare the OSS credentials, plus the gocryptfs password when the volume
+    /// is gocryptfs-encrypted.
+    fn key_requests(&self, options: &HashMap<String, String>) -> super::Result<Vec<KeyRequest>> {
+        let parameters = serde_json::to_string(options)?;
+        let p: OssParameters = serde_json::from_str(&parameters)?;
+        let mut requests = vec![
+            KeyRequest {
+                slot: "ak_id",
+                uri: p.ak_id,
+            },
+            KeyRequest {
+                slot: "ak_secret",
+                uri: p.ak_secret,
+            },
+        ];
+        if p.encrypted == "gocryptfs" {
+            requests.push(KeyRequest {
+                slot: "enc_passwd",
+                uri: p.enc_passwd,
+            });
+        }
+        Ok(requests)
+    }
+
     /// Mount the Aliyun OSS storage to the given `mount_point``.
     ///
     /// If `oss.encrypted` is set to `gocryptfs`, the OSS storage is a gocryptofs FUSE.
@@ -258,10 +283,11 @@ impl SecureMount for Oss {
     async fn mount(
         &mut self,
         options: &HashMap<String, String>,
+        keys: &ResolvedKeys,
         flags: &[String],
         mount_point: &str,
     ) -> super::Result<()> {
-        self.real_mount(options, flags, mount_point)
+        self.real_mount(options, keys, flags, mount_point)
             .await
             .map_err(|e| e.into())
     }

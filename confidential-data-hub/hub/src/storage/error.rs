@@ -20,4 +20,10 @@ pub enum Error {
 
     #[error("Failed to recognize the storage type: {0}")]
     StorageTypeNotRecognized(#[from] strum::ParseError),
+
+    #[error("Failed to resolve storage key: {0}")]
+    Key(#[from] volume_type::KeyError),
+
+    #[error("Invalid volume options: {0}")]
+    InvalidOptions(#[from] serde_json::Error),
 }
