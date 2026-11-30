@@ -7,6 +7,8 @@ use attestation_agent::config::aa_kbc_params::AaKbcParams;
 use jose_jwk::Jwk;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use std::{env, path::Path};
+use tracing::warn;
+use tracing_subscriber::{fmt::Subscriber, EnvFilter};
 
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -190,6 +192,15 @@ struct AwsProviderArgs {
 
 #[tokio::main]
 async fn main() {
+    let env_filter = match std::env::var_os("RUST_LOG") {
+        Some(_) => EnvFilter::try_from_default_env().expect("RUST_LOG is present but invalid"),
+        None => EnvFilter::new("info"),
+    };
+
+    Subscriber::builder()
+        .with_env_filter(env_filter)
+        .with_writer(std::io::stderr)
+        .init();
     let args = Cli::parse();
     match args {
         Cli::Unseal(unseal_args) => {
