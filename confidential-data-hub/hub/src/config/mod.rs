@@ -9,6 +9,7 @@ use anyhow::*;
 use attestation_agent::config::aa_kbc_params::AaKbcParams;
 use config::{Config, File};
 use image_rs::config::ImageConfig;
+use kms::ProviderSettings;
 use serde::Deserialize;
 use tracing::debug;
 
@@ -30,6 +31,13 @@ pub const DEFAULT_AA_SOCKET_ADDR: &str =
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 
 #[derive(Clone, Deserialize, Debug, PartialEq)]
+pub struct KmsConfig {
+    pub name: String,
+    #[serde(flatten)]
+    pub settings: ProviderSettings,
+}
+
+#[derive(Clone, Deserialize, Debug, PartialEq)]
 #[serde(tag = "name")]
 pub enum KbcConfig {
     #[serde(rename = "cc_kbc")]
@@ -46,7 +54,11 @@ impl KbcConfig {
         debug!("Try to get kbc and url from env and kernel commandline.");
         let aa_kbc_params =
             AaKbcParams::new().context("failed to read aa_kbc_params to initialize KbcConfig")?;
-        let config = match &aa_kbc_params.kbc[..] {
+        Self::from_aa_kbc_params(aa_kbc_params)
+    }
+
+    pub fn from_aa_kbc_params(aa_kbc_params: AaKbcParams) -> Result<Self> {
+        let kbc_config = match &aa_kbc_params.kbc[..] {
             "cc_kbc" => Self::Kbs {
                 url: aa_kbc_params.uri,
                 kbs_cert: None,
@@ -54,7 +66,8 @@ impl KbcConfig {
             "offline_fs_kbc" => Self::OfflineFs {},
             _ => return Err(anyhow::anyhow!("unknown kbc name {}", aa_kbc_params.kbc)),
         };
-        Ok(config)
+
+        Ok(kbc_config)
     }
 }
 
@@ -107,6 +120,8 @@ fn default_socket_addr() -> String {
 
 #[derive(Clone, Deserialize, Debug, PartialEq)]
 pub struct CdhConfig {
+    pub kms: Option<KmsConfig>,
+
     pub kbc: KbcConfig,
 
     #[serde(default)]
@@ -142,6 +157,7 @@ pub struct CdhConfig {
 impl CdhConfig {
     pub fn default_with_kernel_cmdline() -> Result<Self> {
         Ok(Self {
+            kms: None,
             kbc: KbcConfig::new()?,
             aa: AaConfig::default(),
             credentials: Vec::new(),
@@ -226,11 +242,12 @@ mod tests {
         registry::{Config, Mirror, Registry},
     };
     use rstest::rstest;
+    use serde_json::Value;
     use serial_test::serial;
 
     use crate::{
-        config::DEFAULT_AA_SOCKET_ADDR, config::DEFAULT_CDH_SOCKET_ADDR, AaConfig, CdhConfig,
-        KbcConfig, LogConfig,
+        config::{DEFAULT_AA_SOCKET_ADDR, DEFAULT_CDH_SOCKET_ADDR},
+        AaConfig, CdhConfig, KbcConfig, KmsConfig, LogConfig,
     };
 
     #[rstest]
@@ -271,6 +288,7 @@ https_proxy = "http://127.0.0.1:8080"
         Some(CdhConfig {
             log: LogConfig::default(),
             aa: AaConfig::default(),
+            kms: None,
             kbc: KbcConfig::OfflineFs {},
             credentials: vec![],
             image: ImageConfig {
@@ -324,11 +342,19 @@ kbs_cert = ""
         r#"
 [kbc]
 name = "offline_fs_kbc"
+
+[kms]
+name = "aliyun"
+region = "cn-hangzhou"
 "#,
     Some(CdhConfig {
         log: LogConfig::default(),
         aa: AaConfig::default(),
         kbc: KbcConfig::OfflineFs {},
+        kms: Some(KmsConfig {
+            name: "aliyun".to_string(),
+            settings: [("region".to_string(), Value::String("cn-hangzhou".to_string()))].into_iter().collect(),
+        }),
         credentials: vec![],
         image: ImageConfig {
                 sigstore_config_uri: None,
@@ -360,6 +386,7 @@ some_undefined_field = "unknown value"
             aa_socket: DEFAULT_AA_SOCKET_ADDR.to_string(),
         },
         kbc: KbcConfig::OfflineFs {},
+        kms: None,
         credentials: vec![],
         image: ImageConfig {
                 sigstore_config_uri: None,
@@ -393,6 +420,7 @@ image_security_policy = """
     Some(CdhConfig {
         log: LogConfig::default(),
         kbc: KbcConfig::OfflineFs {},
+        kms: None,
         credentials: vec![],
         image: ImageConfig {
                 image_security_policy: Some(
@@ -419,6 +447,7 @@ kbs_cert = "test-cert"
             url: "http://127.0.0.1:8080".to_string(),
             kbs_cert: Some("test-cert".to_string()),
         },
+        kms: None,
         credentials: vec![],
         image: ImageConfig::default(),
         socket: DEFAULT_CDH_SOCKET_ADDR.to_string(),

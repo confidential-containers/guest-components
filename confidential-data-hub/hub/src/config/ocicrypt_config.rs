@@ -96,6 +96,7 @@ mod tests {
             log: LogConfig::default(),
             aa: AaConfig::default(),
             kbc: KbcConfig::OfflineFs {},
+            kms: None,
             credentials: vec![],
             image: ImageConfig::default(),
             socket: socket.to_string(),
