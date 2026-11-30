@@ -98,7 +98,7 @@ pub trait AttestationAPIs {
 pub struct AttestationAgent {
     primary_tee: Tee,
     config: RwLock<Config>,
-    eventlog: Option<Mutex<EventLog>>,
+    eventlog: Option<Arc<Mutex<EventLog>>>,
     initdata: Option<String>,
     primary_attester: Arc<BoxedAttester>,
     additional_attesters: HashMap<Tee, BoxedAttester>,
@@ -108,7 +108,7 @@ impl AttestationAgent {
     pub async fn init(&mut self) -> Result<()> {
         if self.primary_attester.supports_runtime_measurement() {
             let eventlog = EventLog::new(self.primary_attester.clone()).await?;
-            self.eventlog = Some(Mutex::new(eventlog));
+            self.eventlog = Some(Arc::new(Mutex::new(eventlog)));
         } else {
             warn!(
                 "The primary attester {:?} does not support runtime measurement; \
@@ -268,21 +268,29 @@ impl AttestationAPIs for AttestationAgent {
             return Ok(RuntimeMeasurement::NotSupported);
         };
 
-        let (pcr, log_entry) = {
+        let pcr = {
             let config = self.config.read().await;
 
-            let pcr = register_index.unwrap_or_else(|| {
+            register_index.unwrap_or_else(|| {
                 let pcr = config.eventlog_config.init_pcr;
                 debug!("No PCR index provided, use default {pcr}");
                 pcr
-            });
-
-            let log_entry = Event::new(domain, operation, content)?;
-
-            (pcr, log_entry)
+            })
         };
 
-        eventlog.lock().await.extend_entry(log_entry, pcr).await?;
+        // Run the whole WAL -> extend -> AAEL sequence in a detached task, so a caller
+        // that goes away (e.g. an expired ttrpc deadline) cannot cancel it halfway and
+        // leave the PCR extended without its AAEL entry. At worst a retried request
+        // records a duplicate entry, which still replays to the same PCR value.
+        let eventlog = eventlog.clone();
+        let domain_task = domain.to_owned();
+        let operation_task = operation.to_owned();
+        let content_task = content.to_owned();
+        let join = tokio::spawn(async move {
+            let log_entry = Event::new(&domain_task, &operation_task, &content_task)?;
+            eventlog.lock().await.extend_entry(log_entry, pcr).await
+        });
+        join.await.context("eventlog extending panicked!")??;
 
         Ok(RuntimeMeasurement::Ok)
     }
@@ -395,7 +403,9 @@ mod tests {
         AttestationAgent {
             primary_tee: Tee::Tdx,
             config: RwLock::new(Config::default()),
-            eventlog: Some(Mutex::new(open(dir, registers, false).await.unwrap())),
+            eventlog: Some(Arc::new(Mutex::new(
+                open(dir, registers, false).await.unwrap(),
+            ))),
             initdata: None,
             primary_attester: Arc::new(attester),
             additional_attesters: HashMap::new(),
