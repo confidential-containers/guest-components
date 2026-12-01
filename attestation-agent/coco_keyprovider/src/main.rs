@@ -9,7 +9,7 @@ use daemonize::Daemonize;
 use shadow_rs::shadow;
 use std::{fs::File, net::SocketAddr, path::PathBuf};
 use tokio::fs;
-use tracing::{debug, info};
+use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt::Subscriber};
 
 shadow!(build);
@@ -95,7 +95,6 @@ loglevel: {env_filter}
 
     let cli = Cli::parse();
 
-    debug!("starting keyprovider gRPC service...");
     info!("listening to socket addr: {:?}", cli.socket);
 
     if cli.auth_private_key.is_some() && cli.kbs.is_some() {
