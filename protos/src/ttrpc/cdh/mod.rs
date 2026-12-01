@@ -5,6 +5,8 @@
 
 pub mod api;
 pub mod api_ttrpc;
+pub mod kbc;
+pub mod kbc_ttrpc;
 pub mod keyprovider;
 pub mod keyprovider_ttrpc;
 pub mod sync;
