@@ -4,23 +4,27 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::{read_eventlog, truncate_digest};
-use anyhow::{Context, Result, bail};
-use az_snp_vtpm::{imds, is_snp_cvm, vtpm};
-use azure_tpm::{Tpm, TpmCommandExt};
+use crate::{
+    az_snp_vtpm::utils::REPORT_FETCHER,
+    utils::{read_eventlog, truncate_digest},
+};
+use anyhow::{Context, Result, anyhow, bail};
+use az_snp_vtpm::{imds, vtpm};
 use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_with::{base64::Base64, hex::Hex, serde_as};
 use tokio::task::spawn_blocking;
-use tracing::{debug, info};
+use tracing::warn;
 
 type UrlSafeBase64 = Base64<serde_with::base64::UrlSafe>;
 
 pub fn detect_platform() -> bool {
-    match is_snp_cvm() {
-        Ok(is_snp) => is_snp,
-        Err(err) => {
-            debug!("Failed to retrieve Azure HCL data from vTPM: {err}");
+    match REPORT_FETCHER.lock() {
+        Ok(lock) => lock.is_snp_cvm(),
+        Err(_) => {
+            warn!(
+                "detect Azure SNP CVM failed because get hcl report failed because the lock poisoned. defaults to `false`"
+            );
             false
         }
     }
@@ -101,8 +105,16 @@ fn get_evidence_sync(
     report_data: &[u8],
     cc_eventlog: Option<String>,
 ) -> anyhow::Result<TeeEvidence> {
-    let hcl_report = vtpm::get_report_with_report_data(report_data)?;
-    let tpm_quote = vtpm::get_quote(report_data)?.into();
+    let tpm_quote = REPORT_FETCHER
+        .lock()
+        .map_err(|_| anyhow!("get hcl report failed because the lock poisoned"))?
+        .get_quote(report_data)?
+        .into();
+    let hcl_report = REPORT_FETCHER
+        .lock()
+        .map_err(|_| anyhow!("get hcl report failed because the lock poisoned"))?
+        .get_hcl_report(report_data)?;
+
     let certs = imds::get_certs()?;
     let vcek = pem_to_der(&certs.vcek)?;
 
@@ -162,9 +174,48 @@ impl Attester for AzSnpVtpmAttester {
 }
 
 pub(crate) mod utils {
+    use std::sync::Mutex;
+
+    use az_snp_vtpm::{is_snp_cvm, vtpm::Quote};
+    use az_tdx_vtpm::is_tdx_cvm;
+    use azure_tpm::{Tpm, TpmCommandExt};
+    use tracing::{debug, info};
+
     use super::*;
 
     pub const INIT_DATA_PCR: u8 = 8;
+    pub(crate) struct ReportFetcher;
+
+    // A report can only be fetched once within 3s due to rate limiting
+    pub(crate) static REPORT_FETCHER: Mutex<ReportFetcher> = Mutex::new(ReportFetcher);
+
+    impl ReportFetcher {
+        pub(crate) fn get_hcl_report(&self, report_data: &[u8]) -> Result<Vec<u8>> {
+            let report = vtpm::get_report_with_report_data(report_data)?;
+            Ok(report)
+        }
+
+        pub(crate) fn get_quote(&self, report_data: &[u8]) -> Result<Quote> {
+            let quote = vtpm::get_quote(report_data)?;
+            Ok(quote)
+        }
+
+        pub(crate) fn is_snp_cvm(&self) -> bool {
+            is_snp_cvm()
+                .inspect_err(|e| {
+                    debug!("Couldn't perform Azure SNP platform detection thus defaults to `false`: {e}");
+                })
+                .unwrap_or(false)
+        }
+
+        pub(crate) fn is_tdx_cvm(&self) -> bool {
+            is_tdx_cvm()
+                .inspect_err(|e| {
+                    debug!("Couldn't perform Azure TDX platform detection thus defaults to `false`: {e}");
+                })
+                .unwrap_or(false)
+        }
+    }
 
     pub fn extend_pcr_sync(digest: &[u8; 32], pcr: u8) -> Result<()> {
         if pcr > 23 {

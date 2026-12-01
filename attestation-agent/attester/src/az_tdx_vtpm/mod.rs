@@ -5,25 +5,28 @@
 
 use super::{Attester, InitDataResult, TeeEvidence};
 use crate::az_snp_vtpm::{TpmQuote, utils};
+use crate::az_tdx_vtpm::utils::REPORT_FETCHER;
 use crate::utils::{read_eventlog, truncate_digest};
 use anyhow::*;
-use az_tdx_vtpm::{hcl, is_tdx_cvm, tdx::TdReport, vtpm};
+use az_tdx_vtpm::{hcl, tdx::TdReport};
 use azure_guest_attestation_sdk::guest_attest::ImdsClient;
 use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_with::{base64::Base64, serde_as};
 use std::result::Result::Ok;
 use tokio::task::spawn_blocking;
-use tracing::debug;
+use tracing::warn;
 use zerocopy::IntoBytes;
 
 type UrlSafeBase64 = Base64<serde_with::base64::UrlSafe>;
 
 pub fn detect_platform() -> bool {
-    match is_tdx_cvm() {
-        Ok(tdx) => tdx,
-        Err(err) => {
-            debug!("Couldn't perform Azure TDX platform detection: {err}");
+    match REPORT_FETCHER.lock() {
+        Ok(lock) => lock.is_tdx_cvm(),
+        Err(_) => {
+            warn!(
+                "detect Azure TDX CVM failed because get hcl report failed because the lock poisoned. defaults to `false`"
+            );
             false
         }
     }
@@ -63,10 +66,19 @@ fn get_evidence_sync(
     report_data: &[u8],
     cc_eventlog: Option<String>,
 ) -> anyhow::Result<TeeEvidence> {
-    let hcl_report = vtpm::get_report_with_report_data(report_data)?;
+    let tpm_quote = REPORT_FETCHER
+        .lock()
+        .map_err(|_| anyhow!("get hcl report failed because the lock poisoned"))?
+        .get_quote(report_data)?
+        .into();
+
+    let hcl_report = REPORT_FETCHER
+        .lock()
+        .map_err(|_| anyhow!("get hcl report failed because the lock poisoned"))?
+        .get_hcl_report(report_data)?;
+
     let td_report: TdReport = hcl::HclReport::new(hcl_report.clone())?.try_into()?;
     let td_quote = ImdsClient::new().get_td_quote(td_report.as_bytes())?;
-    let tpm_quote = vtpm::get_quote(report_data)?.into();
 
     let evidence = Evidence {
         version: EVIDENCE_VERSION,
