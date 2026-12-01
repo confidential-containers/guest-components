@@ -4,7 +4,10 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::{expected_init_data_pcr, read_eventlog, truncate_digest};
+use crate::{
+    az_snp_vtpm::utils::REPORT_FETCHER,
+    utils::{expected_init_data_pcr, read_eventlog, truncate_digest},
+};
 use anyhow::{Context, Result, anyhow, bail};
 use az_snp_vtpm::{imds, vtpm};
 use azure_tpm::{Tpm, TpmCommandExt};
@@ -137,8 +140,15 @@ fn get_evidence_sync(
     report_data: &[u8],
     cc_eventlog: Option<String>,
 ) -> anyhow::Result<TeeEvidence> {
-    let hcl_report = vtpm::get_report_with_report_data(report_data)?;
-    let tpm_quote = vtpm::get_quote(report_data)?.into();
+    let hcl_report = REPORT_FETCHER
+        .lock()
+        .map_err(|_| anyhow!("get hcl report failed because the lock poisoned"))?
+        .get_hcl_report(report_data)?;
+    let tpm_quote = REPORT_FETCHER
+        .lock()
+        .map_err(|_| anyhow!("get hcl report failed because the lock poisoned"))?
+        .get_quote(report_data)?
+        .into();
     let certs = imds::get_certs()?;
     let vcek = pem_to_der(&certs.vcek)?;
 
@@ -199,9 +209,26 @@ impl Attester for AzSnpVtpmAttester {
 
 pub(crate) mod utils {
     use super::*;
+    use az_snp_vtpm::vtpm::Quote;
     use std::sync::Mutex;
 
     pub const INIT_DATA_PCR: u8 = 8;
+    pub(crate) struct ReportFetcher;
+
+    // A report can only be fetched once within 3s due to rate limiting
+    pub(crate) static REPORT_FETCHER: Mutex<ReportFetcher> = Mutex::new(ReportFetcher);
+
+    impl ReportFetcher {
+        pub(crate) fn get_hcl_report(&self, report_data: &[u8]) -> Result<Vec<u8>> {
+            let report = vtpm::get_report_with_report_data(report_data)?;
+            Ok(report)
+        }
+
+        pub(crate) fn get_quote(&self, report_data: &[u8]) -> Result<Quote> {
+            let quote = vtpm::get_quote(report_data)?;
+            Ok(quote)
+        }
+    }
 
     /// Held while reading and then extending the initdata PCR, so that two requests cannot both
     /// read it as zero and both extend it.
