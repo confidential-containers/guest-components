@@ -24,6 +24,7 @@ fn main() {
             .inputs([
                 "./protos/confidential-data-hub/api.proto",
                 "./protos/confidential-data-hub/keyprovider.proto",
+                "./protos/confidential-data-hub/kbc.proto",
             ])
             .include("./protos/confidential-data-hub")
             .rust_protobuf()
