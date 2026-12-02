@@ -52,6 +52,7 @@ picky-asn1-der = { version = "0.5.6", optional = true }
 picky-asn1-x509 = { version = "0.15.4", optional = true }
 tss-esapi = { version = "7.5", optional = true }
 zerocopy = { version = "0.8.54", optional = true, features = ["derive"] }
+raw-cpuid = { version = "11.6.0", optional = true }
 
 [dev-dependencies]
 tokio.workspace = true
@@ -94,12 +95,13 @@ tdx-attest-dcap-ioctls = []
 sgx-attester = ["occlum_dcap"]
 nvidia-attester = ["nv-attestation-sdk"]
 nvidia-dpu-attester = ["p384"]
-az-snp-vtpm-attester = ["az-snp-vtpm", "pem-rfc7468", "azure-tpm"]
+az-snp-vtpm-attester = ["az-snp-vtpm", "pem-rfc7468", "azure-tpm", "raw-cpuid"]
 az-tdx-vtpm-attester = [
     "az-snp-vtpm-attester",
     "az-tdx-vtpm",
     "azure-guest-attestation-sdk",
     "zerocopy",
+	"raw-cpuid",
 ]
 snp-attester = ["sev", "tsm-report"]
 csv-attester = ["hygon", "codicon", "hyper", "hyper-tls"]

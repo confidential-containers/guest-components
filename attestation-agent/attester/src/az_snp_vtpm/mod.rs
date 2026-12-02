@@ -6,30 +6,66 @@
 use super::{Attester, InitDataResult, TeeEvidence};
 use crate::utils::{read_eventlog, truncate_digest};
 use anyhow::{Context, Result, bail};
-use az_snp_vtpm::{imds, is_snp_cvm, vtpm};
+use az_snp_vtpm::{imds, vtpm};
 use azure_tpm::{Tpm, TpmCommandExt};
 use kbs_types::HashAlgorithm;
+use raw_cpuid::{CpuId, CpuIdReader, CpuIdReaderNative, Hypervisor};
 use serde::{Deserialize, Serialize};
 use serde_with::{base64::Base64, hex::Hex, serde_as};
 use tokio::task::spawn_blocking;
-use tracing::{debug, info};
+use tracing::info;
 
 type UrlSafeBase64 = Base64<serde_with::base64::UrlSafe>;
 
-pub fn detect_platform() -> bool {
-    match is_snp_cvm() {
-        Ok(is_snp) => is_snp,
-        Err(err) => {
-            debug!("Failed to retrieve Azure HCL data from vTPM: {err}");
-            false
-        }
-    }
+const HV_CPUID_FEATURES: u32 = 0x4000_0003;
+const HV_CPUID_ISOLATION: u32 = 0x4000_000C;
+const HV_ISOLATION: u32 = 1 << 22; // EBX of HV_CPUID_FEATURES
+
+const EVIDENCE_VERSION: u32 = 2;
+
+pub(crate) enum AzureHCLTee {
+    Tdx,
+    Snp,
 }
 
 #[derive(Debug, Default)]
 pub struct AzSnpVtpmAttester;
 
-const EVIDENCE_VERSION: u32 = 2;
+pub(crate) fn detect_az_tee(tee: AzureHCLTee) -> bool {
+    let cpuid = CpuId::new();
+    let raw = CpuIdReaderNative;
+
+    let Some(hypervisor_info) = cpuid.get_hypervisor_info() else {
+        return false;
+    };
+
+    // not a hyper-v hypervisor
+    if hypervisor_info.identify() != Hypervisor::HyperV {
+        return false;
+    }
+
+    // not a CVM
+    if raw.cpuid1(HV_CPUID_FEATURES).ebx & HV_ISOLATION == 0 {
+        return false;
+    }
+
+    let isolation_info = raw.cpuid1(HV_CPUID_ISOLATION);
+
+    // no paravisor (HCL/OpenHCL)
+    if isolation_info.eax & 0x1 == 0 {
+        return false;
+    }
+
+    let tee_type = isolation_info.ebx & 0xF;
+    match tee {
+        AzureHCLTee::Snp => tee_type == 2,
+        AzureHCLTee::Tdx => tee_type == 3,
+    }
+}
+
+pub fn detect_platform() -> bool {
+    detect_az_tee(AzureHCLTee::Snp)
+}
 
 /// TPM quote containing PCR values and attestation data.
 ///
