@@ -4,29 +4,22 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::az_snp_vtpm::{TpmQuote, utils};
+use crate::az_snp_vtpm::{AzureHCLTee, TpmQuote, detect_az_tee, utils};
 use crate::utils::{read_eventlog, truncate_digest};
 use anyhow::*;
-use az_tdx_vtpm::{hcl, is_tdx_cvm, tdx::TdReport, vtpm};
+use az_tdx_vtpm::{hcl, tdx::TdReport, vtpm};
 use azure_guest_attestation_sdk::guest_attest::ImdsClient;
 use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_with::{base64::Base64, serde_as};
 use std::result::Result::Ok;
 use tokio::task::spawn_blocking;
-use tracing::debug;
 use zerocopy::IntoBytes;
 
 type UrlSafeBase64 = Base64<serde_with::base64::UrlSafe>;
 
 pub fn detect_platform() -> bool {
-    match is_tdx_cvm() {
-        Ok(tdx) => tdx,
-        Err(err) => {
-            debug!("Couldn't perform Azure TDX platform detection: {err}");
-            false
-        }
-    }
+    detect_az_tee(AzureHCLTee::Tdx)
 }
 
 #[derive(Debug, Default)]
