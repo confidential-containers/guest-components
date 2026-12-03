@@ -82,7 +82,7 @@ impl Attester for AzTdxVtpmAttester {
 
     async fn bind_init_data(&self, init_data_digest: &[u8]) -> anyhow::Result<InitDataResult> {
         let sha256 = truncate_digest::<32>(init_data_digest)?;
-        spawn_blocking(move || utils::extend_pcr_sync(&sha256, utils::INIT_DATA_PCR)).await??;
+        spawn_blocking(move || utils::bind_init_data_sync(&sha256)).await??;
         Ok(InitDataResult::Ok)
     }
 
