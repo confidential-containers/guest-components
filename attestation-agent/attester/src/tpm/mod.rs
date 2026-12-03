@@ -13,6 +13,7 @@ use self::utils::{
 };
 use anyhow::{Result, anyhow};
 use base64::Engine;
+use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
@@ -106,6 +107,14 @@ impl Attester for TpmAttester {
         Ok(InitDataResult::Ok)
     }
 
+    fn pcr_to_ccmr(&self, pcr_index: u64) -> u64 {
+        pcr_index
+    }
+
+    fn ccel_hash_algorithm(&self) -> HashAlgorithm {
+        HashAlgorithm::Sha256
+    }
+
     /// Get runtime measurement (PCR value) for the given index.
     async fn get_runtime_measurement(&self, index: u64) -> Result<Vec<u8>> {
         // Use the stored tpm_device path.
@@ -116,5 +125,17 @@ impl Attester for TpmAttester {
             .ok_or_else(|| anyhow!("Register index out of bounds"))?;
         let pcr_value = hex::decode(target_pcr)?;
         Ok(pcr_value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eventlog_register_and_algorithm() {
+        let attester = TpmAttester::default();
+        assert_eq!(attester.pcr_to_ccmr(17), 17);
+        assert_eq!(attester.ccel_hash_algorithm(), HashAlgorithm::Sha256);
     }
 }
