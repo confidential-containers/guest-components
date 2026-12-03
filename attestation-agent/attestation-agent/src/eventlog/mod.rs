@@ -124,63 +124,68 @@ impl EventLog {
         log_path: &Path,
         wal_path: PathBuf,
     ) -> Result<Self> {
-        let mut writer = Box::new(FileWriter::open(log_path).context("open AAEL file")?);
+        let writer = Box::new(FileWriter::open(log_path).context("open AAEL file")?);
         let alg = rtmr_extender.ccel_hash_algorithm();
+        let mut eventlog = Self {
+            writer,
+            rtmr_extender,
+            alg,
+            log_path: log_path.to_path_buf(),
+            wal_path,
+        };
         // if any WAL cache file exists, we should handle recovering from crash
-        match Self::read_wal_cache_from(&wal_path, alg.digest_len()) {
-            Ok(Some(wal_cache)) => {
-                warn!("Recover from a previous crash.");
-                let wal_pcr = wal_cache.pcr;
-                let current_pcr = rtmr_extender
-                    .get_runtime_measurement(wal_pcr)
-                    .await
-                    .context("get runtime measurement")?;
-                let aael_event = Event::try_from(&wal_cache.event_data[..])?;
-                let rtmr = rtmr_extender.pcr_to_ccmr(wal_pcr);
-                let (tcg2_event_data, tcg2_event_digest) =
-                    Self::serialize_tcg2_event(aael_event, rtmr, alg);
+        eventlog.recover().await?;
+        Ok(eventlog)
+    }
 
-                // if the PCR has not been extended yet, we should just write eventlog
-                if current_pcr != wal_cache.expected_pcr {
-                    let mut pcr_status = current_pcr.clone();
-                    let mut tcg2_event_digest_clone = tcg2_event_digest.clone();
-                    pcr_status.append(&mut tcg2_event_digest_clone);
-                    let digest_to_be_updated = alg.digest(&pcr_status);
-
-                    if digest_to_be_updated != wal_cache.expected_pcr {
-                        bail!(
-                            "fatal error when recovering. The eventlog file {EVENTLOG_PATH} is probably corrupted, or other process has extend the target PCR {wal_pcr}."
-                        )
-                    }
-
-                    // else, update the PCR
-                    rtmr_extender
-                        .extend_runtime_measurement(tcg2_event_digest, wal_pcr)
-                        .await?;
-                }
-
-                writer.seek(wal_cache.event_offset)?;
-                writer.write(&tcg2_event_data)?;
-                remove_file(&wal_path)?;
-                Ok(Self {
-                    writer,
-                    rtmr_extender,
-                    alg,
-                    log_path: log_path.to_path_buf(),
-                    wal_path,
-                })
-            }
+    /// Deal with the entry described by the WAL cache file, if one was left behind: write it to
+    /// the eventlog when its PCR extend happened, and drop it when the extend never happened.
+    async fn recover(&mut self) -> Result<()> {
+        let wal_cache = match Self::read_wal_cache_from(&self.wal_path, self.alg.digest_len()) {
+            Ok(Some(wal_cache)) => wal_cache,
+            Ok(None) => return Ok(()),
             Err(_) => bail!(
                 "Failed to read wal cache. This is a significant error caused by a previous crash. Please try delete `{WAL_CACHE}` and restart the attestation agent."
             ),
-            Ok(None) => Ok(Self {
-                writer,
-                rtmr_extender,
-                alg,
-                log_path: log_path.to_path_buf(),
-                wal_path,
-            }),
+        };
+
+        warn!("Recover an eventlog entry that was not completed.");
+        let wal_pcr = wal_cache.pcr;
+        let current_pcr = self
+            .rtmr_extender
+            .get_runtime_measurement(wal_pcr)
+            .await
+            .context("get runtime measurement")?;
+        let aael_event = Event::try_from(&wal_cache.event_data[..])?;
+        let rtmr = self.rtmr_extender.pcr_to_ccmr(wal_pcr);
+        let (tcg2_event_data, tcg2_event_digest) =
+            Self::serialize_tcg2_event(aael_event, rtmr, self.alg);
+
+        // The PCR is not at the value this entry extends it to.
+        if current_pcr != wal_cache.expected_pcr {
+            let mut pcr_status = current_pcr.clone();
+            let mut tcg2_event_digest_clone = tcg2_event_digest.clone();
+            pcr_status.append(&mut tcg2_event_digest_clone);
+            let digest_to_be_updated = self.alg.digest(&pcr_status);
+
+            if digest_to_be_updated != wal_cache.expected_pcr {
+                bail!(
+                    "fatal error when recovering. The eventlog file {EVENTLOG_PATH} is probably corrupted, or other process has extend the target PCR {wal_pcr}."
+                )
+            }
+
+            // The PCR was never extended, so the request that left this WAL did not succeed
+            // and there is nothing to complete.
+            warn!("Drop the eventlog entry for PCR {wal_pcr}: its extend never happened.");
+            remove_file(&self.wal_path)?;
+            return Ok(());
         }
+
+        // The PCR was extended: write the entry that is still missing.
+        self.writer.seek(wal_cache.event_offset)?;
+        self.writer.write(&tcg2_event_data)?;
+        remove_file(&self.wal_path)?;
+        Ok(())
     }
 
     /// Contents of the logged events with this domain and operation, oldest first.
@@ -250,6 +255,10 @@ impl EventLog {
     /// Once kernel provides a more robust way (atomic) to maintain an eventlog,
     /// we can remove the WAL cache file mechanism.
     pub async fn extend_entry(&mut self, log_entry: Event<'_>, pcr: u64) -> Result<()> {
+        // An entry left unfinished by an earlier failure comes first, or this one would
+        // overwrite its WAL and the eventlog would no longer replay.
+        self.recover().await?;
+
         let aael_event_data = log_entry.to_string();
         let rtmr = self.rtmr_extender.pcr_to_ccmr(pcr);
         let (tcg2_event_data, event_digest) = Self::serialize_tcg2_event(log_entry, rtmr, self.alg);
@@ -525,6 +534,7 @@ mod tests {
         let crashing = FakeTdx {
             registers: registers.clone(),
             crash_after_extend: true,
+            ..Default::default()
         };
         let mut eventlog = open_fake(tmp.path(), crashing).await.unwrap();
         assert!(eventlog.extend_entry(event(), 8).await.is_err());
@@ -545,6 +555,114 @@ mod tests {
         );
         let log = std::fs::read(tmp.path().join("eventlog")).unwrap();
         assert_eq!(logged_registers(&log), vec![3]);
+    }
+
+    #[tokio::test]
+    async fn test_refused_extend_does_not_block_the_next_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registers = Arc::new(Mutex::new(HashMap::new()));
+        let refusing = || FakeTdx {
+            registers: registers.clone(),
+            refuse_extend: true,
+            ..Default::default()
+        };
+        let mut eventlog = open_fake(tmp.path(), refusing()).await.unwrap();
+        assert!(eventlog.extend_entry(event(), 8).await.is_err());
+        drop(eventlog);
+
+        open_fake(tmp.path(), refusing()).await.unwrap();
+
+        assert!(extended_pcrs(&registers).is_empty());
+        let log = std::fs::read(tmp.path().join("eventlog")).unwrap();
+        assert!(log.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_entry_whose_extend_never_happened_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registers = Arc::new(Mutex::new(HashMap::new()));
+        let refusing = FakeTdx {
+            registers: registers.clone(),
+            refuse_extend: true,
+            ..Default::default()
+        };
+        let mut eventlog = open_fake(tmp.path(), refusing).await.unwrap();
+        assert!(eventlog.extend_entry(event(), 8).await.is_err());
+        drop(eventlog);
+
+        // This attester accepts extends, so a retry of the entry would show in the registers.
+        let accepting = FakeTdx {
+            registers: registers.clone(),
+            ..Default::default()
+        };
+        let mut eventlog = open_fake(tmp.path(), accepting).await.unwrap();
+
+        assert!(extended_pcrs(&registers).is_empty());
+        assert!(!tmp.path().join("wal").exists());
+        let log = std::fs::read(tmp.path().join("eventlog")).unwrap();
+        assert!(log.is_empty());
+
+        eventlog.extend_entry(event(), 9).await.unwrap();
+        assert_eq!(extended_pcrs(&registers), [9]);
+    }
+
+    /// Fails the first write, as a full filesystem would.
+    struct FailOnceWriter {
+        content: Arc<Mutex<Vec<u8>>>,
+        failed: bool,
+    }
+
+    impl Writer for FailOnceWriter {
+        fn write(&mut self, data: &[u8]) -> Result<()> {
+            if !self.failed {
+                self.failed = true;
+                bail!("write failed");
+            }
+            self.content.lock().unwrap().extend_from_slice(data);
+            Ok(())
+        }
+
+        fn seek(&mut self, pos: u64) -> Result<()> {
+            self.content.lock().unwrap().truncate(pos as usize);
+            Ok(())
+        }
+
+        fn current_pos(&self) -> u64 {
+            self.content.lock().unwrap().len() as u64
+        }
+    }
+
+    #[tokio::test]
+    async fn test_entry_that_failed_to_log_is_logged_before_the_next_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let content = Arc::new(Mutex::new(vec![]));
+        let registers = Arc::new(Mutex::new(HashMap::new()));
+        let attester: BoxedAttester = Box::new(FakeTdx {
+            registers: registers.clone(),
+            ..Default::default()
+        });
+        let mut eventlog = EventLog {
+            writer: Box::new(FailOnceWriter {
+                content: content.clone(),
+                failed: false,
+            }),
+            rtmr_extender: Arc::new(attester),
+            alg: HashAlgorithm::Sha384,
+            log_path: tmp.path().join("eventlog"),
+            wal_path: tmp.path().join("wal"),
+        };
+
+        assert!(eventlog.extend_entry(event(), 8).await.is_err());
+        let pcr8 = registers.lock().unwrap()[&8].clone();
+        eventlog.extend_entry(event(), 9).await.unwrap();
+
+        assert_eq!(logged_registers(&content.lock().unwrap()), vec![3, 3]);
+        assert_eq!(extended_pcrs(&registers), [8, 9]);
+        assert_eq!(
+            registers.lock().unwrap()[&8],
+            pcr8,
+            "PCR 8 must not be extended twice"
+        );
     }
 
     #[test]
