@@ -12,11 +12,13 @@ use kbs_types::HashAlgorithm;
 use crate::{Attester, TeeEvidence};
 
 /// A TDX-like attester with per-register software RTMRs. `crash_after_extend` fails the
-/// call after the extend lands, as a crash right after extending would.
+/// call after the extend lands, as a crash right after extending would. `refuse_extend`
+/// fails it without extending, as a register the platform does not let us write would.
 #[derive(Default)]
 pub struct FakeTdx {
     pub registers: Arc<Mutex<HashMap<u64, Vec<u8>>>>,
     pub crash_after_extend: bool,
+    pub refuse_extend: bool,
 }
 
 impl FakeTdx {
@@ -36,6 +38,9 @@ impl Attester for FakeTdx {
     }
 
     async fn extend_runtime_measurement(&self, digest: Vec<u8>, pcr: u64) -> Result<()> {
+        if self.refuse_extend {
+            bail!("extend refused");
+        }
         let mut registers = self.registers.lock().unwrap();
         let value = registers.entry(pcr).or_insert_with(Self::initial_value);
         let mut buf = value.clone();
