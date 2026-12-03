@@ -376,6 +376,7 @@ mod tests {
         let fake = FakeTdx {
             registers: registers.clone(),
             crash_after_extend,
+            ..Default::default()
         };
         let attester: BoxedAttester = Box::new(fake);
         EventLog::open(Arc::new(attester), &dir.join("eventlog"), dir.join("wal")).await
@@ -394,7 +395,7 @@ mod tests {
     async fn agent(dir: &Path, registers: &Registers) -> AttestationAgent {
         let attester: BoxedAttester = Box::new(FakeTdx {
             registers: registers.clone(),
-            crash_after_extend: false,
+            ..Default::default()
         });
         AttestationAgent {
             primary_tee: Tee::Tdx,
