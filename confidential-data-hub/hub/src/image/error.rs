@@ -5,6 +5,8 @@
 
 use thiserror::Error;
 
+use crate::key_resolver::KeyResolverError;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Error, Debug)]
@@ -12,25 +14,8 @@ pub enum Error {
     #[error("Unknown WrapType: {0}")]
     UnknownWrapType(String),
 
-    #[error("kms interface when {context}")]
-    KmsError {
-        #[source]
-        source: kms::Error,
-        context: &'static str,
-    },
-
-    #[error("base64 decoding failed when {context}")]
-    Base64DecodeFailed {
-        #[source]
-        source: base64::DecodeError,
-        context: &'static str,
-    },
-
-    #[error("decrypt LEK using KEK failed")]
-    DecryptFailed {
-        #[source]
-        source: anyhow::Error,
-    },
+    #[error("resolve image key failed")]
+    KeyResolver(#[from] KeyResolverError),
 
     #[error("malwared AnnotationPacket format")]
     ParseAnnotationPacket {

@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="1000px" height="640px" viewBox="0 0 1000 640" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#555555"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1000" height="640" fill="#ffffff"/>
+
+  <text x="500" y="30" text-anchor="middle" font-size="19" font-weight="bold" fill="#222222">Guest-Components — In-Guest Overview</text>
+  <text x="500" y="50" text-anchor="middle" font-size="11.5" fill="#666666">Three process components + shared libs; CDH key-resolution detail: ../confidential-data-hub/docs/Architecture.svg</text>
+
+  <!-- caller (external) -->
+  <rect x="300" y="64" width="400" height="36" rx="6" fill="#fafafa" stroke="#666666" stroke-dasharray="4 3"/>
+  <text x="500" y="86" text-anchor="middle" font-size="12" fill="#222222">Workload / kata-agent / cloud-api-adaptor</text>
+  <line x1="500" y1="100" x2="500" y2="138" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="510" y="122" font-size="10" fill="#555555">HTTP</text>
+
+  <!-- guest-components boundary -->
+  <rect x="40" y="140" width="920" height="340" rx="8" fill="#fcfcff" stroke="#4472c4" stroke-dasharray="6 4"/>
+  <text x="52" y="158" font-size="12" font-weight="bold" fill="#4472c4">Guest-Components (confidential guest / TEE)</text>
+  <text x="948" y="158" text-anchor="end" font-size="10" fill="#555555">shared libs: image-rs · ocicrypt-rs · protos</text>
+
+  <!-- ASR -->
+  <rect x="70" y="170" width="860" height="64" rx="6" fill="#f5f5f5" stroke="#999999"/>
+  <text x="82" y="207" font-size="12" font-weight="bold" fill="#666666">ASR</text>
+  <rect x="140" y="186" width="200" height="32" rx="4" fill="#ffffff" stroke="#999999"/>
+  <text x="240" y="207" text-anchor="middle" font-size="12" fill="#222222">REST router</text>
+  <rect x="360" y="186" width="300" height="32" rx="4" fill="#ffffff" stroke="#999999"/>
+  <text x="510" y="207" text-anchor="middle" font-size="12" fill="#222222">ttrpc clients (AA / CDH)</text>
+
+  <line x1="300" y1="234" x2="300" y2="262" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="310" y="252" font-size="10" fill="#555555">ttrpc</text>
+  <line x1="770" y1="234" x2="770" y2="262" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="780" y="252" font-size="10" fill="#555555">ttrpc</text>
+
+  <!-- CDH compact -->
+  <rect x="70" y="264" width="520" height="200" rx="6" fill="#eef3fb" stroke="#6c8ebf"/>
+  <text x="82" y="282" font-size="12" font-weight="bold" fill="#6c8ebf">Confidential Data Hub (CDH)</text>
+  <rect x="85" y="292" width="118" height="40" rx="4" fill="#dae8fc" stroke="#6c8ebf"/>
+  <text x="144" y="316" text-anchor="middle" font-size="10.5" fill="#222222">Image</text>
+  <rect x="211" y="292" width="118" height="40" rx="4" fill="#dae8fc" stroke="#6c8ebf"/>
+  <text x="270" y="316" text-anchor="middle" font-size="10.5" fill="#222222">Storage</text>
+  <rect x="337" y="292" width="118" height="40" rx="4" fill="#dae8fc" stroke="#6c8ebf"/>
+  <text x="396" y="316" text-anchor="middle" font-size="10.5" fill="#222222">Sealed Secret</text>
+  <rect x="463" y="292" width="118" height="40" rx="4" fill="#dae8fc" stroke="#6c8ebf"/>
+  <text x="522" y="316" text-anchor="middle" font-size="10.5" fill="#222222">GetResource</text>
+  <line x1="330" y1="332" x2="330" y2="342" stroke="#555555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <rect x="85" y="344" width="496" height="40" rx="4" fill="#d5e8d4" stroke="#82b366"/>
+  <text x="333" y="360" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">KeyResolver</text>
+  <text x="333" y="374" text-anchor="middle" font-size="9.5" fill="#333333">get_secret / unwrap_key · kbs:// file:// kms://</text>
+  <line x1="330" y1="384" x2="330" y2="394" stroke="#555555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <rect x="85" y="396" width="160" height="40" rx="4" fill="#ffe6cc" stroke="#d79b00"/>
+  <text x="165" y="420" text-anchor="middle" font-size="10" fill="#222222">KbcClient</text>
+  <rect x="253" y="396" width="160" height="40" rx="4" fill="#ffe6cc" stroke="#d79b00"/>
+  <text x="333" y="420" text-anchor="middle" font-size="10" fill="#222222">KmsClient</text>
+  <rect x="421" y="396" width="160" height="40" rx="4" fill="#ffe6cc" stroke="#d79b00"/>
+  <text x="501" y="420" text-anchor="middle" font-size="10" fill="#222222">local file</text>
+  <text x="85" y="452" font-size="9.5" fill="#666666">detail: ../confidential-data-hub/docs/Architecture.svg</text>
+
+  <!-- AA compact -->
+  <rect x="620" y="264" width="310" height="200" rx="6" fill="#f3eef7" stroke="#9673a6"/>
+  <text x="632" y="282" font-size="12" font-weight="bold" fill="#9673a6">Attestation Agent (AA)</text>
+  <text x="635" y="300" font-size="10" font-weight="bold" fill="#555555">API / Interfaces</text>
+  <rect x="635" y="306" width="136" height="30" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="703" y="325" text-anchor="middle" font-size="9" fill="#222222">GetEvidence / GetToken</text>
+  <rect x="779" y="306" width="136" height="30" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="847" y="325" text-anchor="middle" font-size="9" fill="#222222">AAEL · ExtendMeasurement</text>
+  <text x="635" y="352" font-size="10" font-weight="bold" fill="#555555">Token Providers</text>
+  <rect x="635" y="358" width="136" height="28" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="703" y="376" text-anchor="middle" font-size="10" fill="#222222">KBS-RCAR</text>
+  <rect x="779" y="358" width="136" height="28" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="847" y="376" text-anchor="middle" font-size="10" fill="#222222">CoCoAS</text>
+  <text x="635" y="402" font-size="10" font-weight="bold" fill="#555555">Attester Drivers</text>
+  <rect x="635" y="408" width="64" height="28" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="667" y="426" text-anchor="middle" font-size="9.5" fill="#222222">TDX</text>
+  <rect x="705" y="408" width="64" height="28" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="737" y="426" text-anchor="middle" font-size="9.5" fill="#222222">SNP</text>
+  <rect x="775" y="408" width="64" height="28" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="807" y="426" text-anchor="middle" font-size="9.5" fill="#222222">CCA</text>
+  <rect x="845" y="408" width="64" height="28" rx="4" fill="#e1d5e7" stroke="#9673a6"/>
+  <text x="877" y="426" text-anchor="middle" font-size="9.5" fill="#222222">...</text>
+  <text x="635" y="452" font-size="9.5" fill="#666666">evidence → Trustee · token → CDH</text>
+
+  <line x1="590" y1="364" x2="618" y2="364" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="604" y="356" text-anchor="middle" font-size="9" fill="#555555">ttrpc</text>
+
+  <!-- external -->
+  <rect x="120" y="520" width="300" height="70" rx="6" fill="#fafafa" stroke="#666666" stroke-dasharray="4 3"/>
+  <text x="270" y="548" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Cloud KMS</text>
+  <text x="270" y="568" text-anchor="middle" font-size="10.5" fill="#555555">KEK never leaves KMS</text>
+  <rect x="560" y="520" width="370" height="70" rx="6" fill="#fafafa" stroke="#666666" stroke-dasharray="4 3"/>
+  <text x="745" y="548" text-anchor="middle" font-size="13" font-weight="bold" fill="#222222">Trustee / KBS</text>
+  <text x="745" y="568" text-anchor="middle" font-size="10.5" fill="#555555">verifier + secret repository</text>
+
+  <line x1="200" y1="464" x2="265" y2="518" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="180" y="495" font-size="9.5" fill="#555555">kms://</text>
+  <line x1="450" y1="464" x2="640" y2="518" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="480" y="495" font-size="9.5" fill="#555555">kbs:// (via AA token)</text>
+  <line x1="775" y1="464" x2="800" y2="518" stroke="#555555" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="790" y="495" font-size="9.5" fill="#555555">attest</text>
+
+  <text x="500" y="620" text-anchor="middle" font-size="10.5" fill="#666666">Overview stays stable; per-component deep dives (CDH key resolution, AA attesters) are separate diagrams.</text>
+</svg>
