@@ -7,6 +7,7 @@ use std::{env, path::Path};
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use kbs_types::HashAlgorithm;
 use tokio::{fs::File, io::AsyncReadExt};
 use tracing::debug;
 
@@ -27,6 +28,11 @@ pub fn truncate_digest<const T: usize>(digest: &[u8]) -> Result<[u8; T]> {
         .first_chunk::<T>()
         .with_context(|| format!("expected digest to be at least {T} bytes"))?;
     Ok(*truncated)
+}
+
+/// The value of a zeroed SHA-256 PCR after a single extend with `digest`.
+pub fn expected_init_data_pcr(digest: &[u8; 32]) -> Vec<u8> {
+    HashAlgorithm::Sha256.digest(&[[0u8; 32], *digest].concat())
 }
 
 /// Validates and pads data to a specified size.
@@ -218,7 +224,7 @@ pub async fn read_eventlog() -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EL_HEADER, trim_ccel, truncate_digest};
+    use super::{EL_HEADER, expected_init_data_pcr, trim_ccel, truncate_digest};
     use std::collections::HashMap;
 
     // Builds a minimal TCG_PCR_EVENT spec-id header (EV_NO_ACTION, sha1 digest prefix).
@@ -348,5 +354,14 @@ mod tests {
         assert_eq!(truncate_digest::<32>(&sha384).unwrap(), sha384[..32]);
         assert_eq!(truncate_digest::<32>(&[7u8; 32]).unwrap(), [7u8; 32]);
         assert!(truncate_digest::<32>(&[0u8; 20]).is_err());
+    }
+
+    #[test]
+    fn test_expected_init_data_pcr() {
+        // sha256 of 32 zero bytes followed by the digest
+        assert_eq!(
+            hex::encode(expected_init_data_pcr(&[7u8; 32])),
+            "daf6d3e6ad66990aba2fae6e6c61f18b2d48f0ca6c29d2cfa19ab41f5a865231"
+        );
     }
 }

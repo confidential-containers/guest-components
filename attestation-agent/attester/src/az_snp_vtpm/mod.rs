@@ -4,8 +4,8 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::{read_eventlog, truncate_digest};
-use anyhow::{Context, Result, bail};
+use crate::utils::{expected_init_data_pcr, read_eventlog, truncate_digest};
+use anyhow::{Context, Result, anyhow, bail};
 use az_snp_vtpm::{imds, vtpm};
 use azure_tpm::{Tpm, TpmCommandExt};
 use kbs_types::HashAlgorithm;
@@ -168,7 +168,7 @@ impl Attester for AzSnpVtpmAttester {
 
     async fn bind_init_data(&self, init_data_digest: &[u8]) -> anyhow::Result<InitDataResult> {
         let sha256 = truncate_digest::<32>(init_data_digest)?;
-        spawn_blocking(move || utils::extend_pcr_sync(&sha256, utils::INIT_DATA_PCR)).await??;
+        spawn_blocking(move || utils::bind_init_data_sync(&sha256)).await??;
         Ok(InitDataResult::Ok)
     }
 
@@ -199,8 +199,13 @@ impl Attester for AzSnpVtpmAttester {
 
 pub(crate) mod utils {
     use super::*;
+    use std::sync::Mutex;
 
     pub const INIT_DATA_PCR: u8 = 8;
+
+    /// Held while reading and then extending the initdata PCR, so that two requests cannot both
+    /// read it as zero and both extend it.
+    static INIT_DATA_LOCK: Mutex<()> = Mutex::new(());
 
     pub fn extend_pcr_sync(digest: &[u8; 32], pcr: u8) -> Result<()> {
         if pcr > 23 {
@@ -209,6 +214,25 @@ pub(crate) mod utils {
         info!("Extending PCR {} with {}", pcr, hex::encode(digest));
         vtpm::extend_pcr(pcr, digest)?;
 
+        Ok(())
+    }
+
+    /// Extend the initdata PCR with `digest`, unless an earlier AA start in this boot did so
+    /// already. Initdata does not change within a boot, so any other value in the PCR is an
+    /// error.
+    pub fn bind_init_data_sync(digest: &[u8; 32]) -> Result<()> {
+        let _guard = INIT_DATA_LOCK
+            .lock()
+            .map_err(|_| anyhow!("initdata binding lock poisoned"))?;
+
+        let pcr = read_pcr_sync(INIT_DATA_PCR as u64)?;
+        if pcr == [0u8; 32] {
+            return extend_pcr_sync(digest, INIT_DATA_PCR);
+        }
+        if pcr != expected_init_data_pcr(digest) {
+            bail!("PCR {INIT_DATA_PCR} was extended with something other than this initdata");
+        }
+        info!("PCR {INIT_DATA_PCR} already holds the initdata digest, not extending it again");
         Ok(())
     }
 
