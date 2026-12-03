@@ -4,7 +4,7 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::truncate_digest;
+use crate::utils::{read_eventlog, truncate_digest};
 pub mod utils;
 
 use self::utils::{
@@ -22,10 +22,14 @@ const TPM_REPORT_DATA_SIZE: usize = 32;
 const TPM_HASH_ALGORITHM: &str = "SHA256";
 
 /// Evidence structure for the TPM Attester.
+///
+/// `cc_eventlog` is the base64-encoded runtime eventlog (AAEL in TCG2 encoding), or `None`
+/// when there is no runtime eventlog.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Evidence {
     pub tpm_quote: TpmQuote,
     pub ak_public: String,
+    pub cc_eventlog: Option<String>,
 }
 
 /// TpmAttester struct holds the path to the detected TPM device.
@@ -78,6 +82,7 @@ impl Attester for TpmAttester {
         let evidence = Evidence {
             tpm_quote,
             ak_public: base64::engine::general_purpose::STANDARD.encode(ak_public_bytes),
+            cc_eventlog: read_eventlog().await?,
         };
         Ok(serde_json::to_value(&evidence)?)
     }
