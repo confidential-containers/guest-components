@@ -4,7 +4,7 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::{read_eventlog, truncate_digest};
+use crate::utils::read_eventlog;
 pub mod utils;
 
 use self::utils::{
@@ -17,7 +17,6 @@ use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-const PCR_SLOT_8: u64 = 8;
 const TPM_REPORT_DATA_SIZE: usize = 32;
 const TPM_HASH_ALGORITHM: &str = "SHA256";
 
@@ -103,13 +102,10 @@ impl Attester for TpmAttester {
         Ok(())
     }
 
-    /// Bind init data for the TPM attester (extends PCR 8).
-    async fn bind_init_data(&self, init_data_digest: &[u8]) -> Result<InitDataResult> {
-        let digest = truncate_digest::<32>(init_data_digest)?;
-        // Use the stored tpm_device path.
-        extend_pcr(&self.tpm_device, digest.to_vec(), PCR_SLOT_8)
-            .map_err(|e| anyhow!("Failed to extend PCR for init data: {e}"))?;
-        Ok(InitDataResult::Ok)
+    /// A TPM has no register reserved for initdata, and PCR 8 may already hold boot loader
+    /// measurements, so AA binds the digest with an `InitData` event in the eventlog instead.
+    async fn bind_init_data(&self, _init_data_digest: &[u8]) -> Result<InitDataResult> {
+        Ok(InitDataResult::NotBound)
     }
 
     fn pcr_to_ccmr(&self, pcr_index: u64) -> u64 {
