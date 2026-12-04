@@ -4,17 +4,19 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::read_eventlog;
+use crate::utils::append_aael;
 pub mod utils;
 
 use self::utils::{
     TpmQuote, detect_tpm_device, extend_pcr, get_ak_handle, get_quote, read_ak_public_key,
     read_all_pcrs,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
+use std::path::Path;
 use tracing::info;
 
 const TPM_REPORT_DATA_SIZE: usize = 32;
@@ -58,6 +60,21 @@ impl TpmAttester {
     }
 }
 
+/// The firmware's eventlog for `tpm_device` (e.g. `/dev/tpmrm0`), if the kernel exposes one,
+/// followed by the AAEL.
+async fn read_eventlog(tpm_device: &str) -> Result<Option<String>> {
+    let index = tpm_device.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let path = Path::new("/sys/kernel/security")
+        .join(format!("tpm{index}"))
+        .join("binary_bios_measurements");
+    let boot_log = match tokio::fs::read(&path).await {
+        Ok(log) => log,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).context(format!("read {}", path.display())),
+    };
+    append_aael(boot_log).await
+}
+
 /// Detects if the platform is supported by checking if a TpmAttester can be created.
 pub fn detect_platform() -> bool {
     TpmAttester::new().is_ok()
@@ -81,7 +98,7 @@ impl Attester for TpmAttester {
         let evidence = Evidence {
             tpm_quote,
             ak_public: base64::engine::general_purpose::STANDARD.encode(ak_public_bytes),
-            cc_eventlog: read_eventlog().await?,
+            cc_eventlog: read_eventlog(&self.tpm_device).await?,
         };
         Ok(serde_json::to_value(&evidence)?)
     }
