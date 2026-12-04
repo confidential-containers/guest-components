@@ -144,11 +144,11 @@ impl ResourceUri {
             Err(_) => kbs_uri.to_string(),
         };
 
-        if !resource_path.starts_with('/') {
+        let Some(path) = resource_path.strip_prefix('/') else {
             bail!("Resource path {resource_path} must start with '/'")
-        }
+        };
 
-        let segments: Vec<String> = resource_path.split('/').map(|s| s.to_string()).collect();
+        let segments: Vec<String> = path.split('/').map(|s| s.to_string()).collect();
 
         Ok(Self {
             kbs_address,
@@ -315,5 +315,21 @@ mod tests {
         let result = ResourceUri::try_from(uri);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains(error));
+    }
+
+    #[rstest]
+    fn test_new() {
+        let kbs_address = "example.com".to_string();
+        let plugin = "pkcs11".to_string();
+        let query = "param1=value1".to_string();
+        let new =
+            ResourceUri::new(&kbs_address, "/repo/type/tag", Some(&plugin), Some(&query)).unwrap();
+        let expected = ResourceUri {
+            kbs_address,
+            path: vec!["repo".into(), "type".into(), "tag".into()],
+            plugin,
+            query: Some(query),
+        };
+        assert_eq!(new, expected);
     }
 }
