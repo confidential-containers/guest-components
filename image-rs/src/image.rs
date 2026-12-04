@@ -28,7 +28,7 @@ use crate::signature::SignatureValidator;
 use crate::snapshots::{SnapshotType, Snapshotter};
 use crate::{auth::Auth, registry::RegistryHandler};
 use crate::{
-    bundle::{BUNDLE_ROOTFS, create_runtime_config},
+    bundle::{BUNDLE_CONFIG, BUNDLE_ROOTFS, create_runtime_config},
     pull::PullLayerError,
 };
 use crate::{
@@ -136,6 +136,11 @@ pub struct ImageMeta {
 
     /// The digest of the image.
     pub digest: String,
+
+    /// The digest of the manifest list / image index, if the reference
+    /// resolved to an index. Used by cosign verification for multi-arch images.
+    #[serde(default)]
+    pub manifest_list_digest: Option<String>,
 
     /// The reference string for the image
     pub reference: String,
@@ -262,20 +267,37 @@ impl ImageClient {
 
         let tasks = match &self.registry_handler {
             Some(handler) => handler
-                .process(reference)
+                .process(reference.clone())
                 .map_err(|source| PullImageError::IllegalRegistryConfigurationFormat { source })?,
             None => vec![ImagePullTask {
-                image_reference: reference,
+                image_reference: reference.clone(),
                 use_http: false,
                 task_type: TaskType::Origininal,
             }],
         };
 
+        // If the embedded image cache is enabled, first try to serve the image
+        // from the local reference_db without contacting the registry.
+        if self.config.enable_embedded_image_cache
+            && let Some(image_info) = self
+                .pull_from_local_cache(&reference, image_url, bundle_dir, auth_info)
+                .await?
+        {
+            return Ok(image_info);
+        }
+
         let mut tried_images_and_errors = Vec::new();
         for task in tasks {
             let task_image_url = task.image_reference.to_string();
             match self
-                .pull_task(task, auth_info, bundle_dir, decrypt_config, &task_image_url)
+                .pull_task(
+                    task,
+                    auth_info,
+                    bundle_dir,
+                    decrypt_config,
+                    &reference,
+                    image_url,
+                )
                 .await
             {
                 Ok(image_id) => return Ok(image_id),
@@ -290,6 +312,129 @@ impl ImageClient {
             original_image_url: image_url.into(),
             tried_list: tried_images_and_errors.join("\n"),
         })
+    }
+
+    /// Serve an image from the locally embedded image cache.
+    ///
+    /// Looks up `image_url` in the `reference_db` of the meta store. If the
+    /// reference and its layers are already present, the image signature is
+    /// verified (when a security policy is configured) and the bundle is created
+    /// directly from the local store without contacting the registry.
+    ///
+    /// Returns `Ok(None)` if the image is not found in the local cache.
+    async fn pull_from_local_cache(
+        &mut self,
+        reference: &Reference,
+        image_url: &str,
+        bundle_dir: &Path,
+        auth_info: &Option<&str>,
+    ) -> PullImageResult<Option<ImageInfo>> {
+        // Release the read lock before calling create_bundle (which needs
+        // &mut self.snapshot) and before the signature check.
+        let cached = {
+            let m = self.meta_store.read().await;
+            m.reference_db
+                .get(image_url)
+                .and_then(|id| m.image_db.get(id))
+                .cloned()
+        };
+
+        let Some(image_data) = cached else {
+            return Ok(None);
+        };
+
+        info!("Image {image_url} found in local cache, creating bundle");
+
+        // Verify the image signature when a security policy is configured, so
+        // that embedded images are validated the same way as registry pulls.
+        if let Some(signature_validator) = &self.signature_validator {
+            let auth = self.resolve_auth(reference, auth_info, image_url).await?;
+            signature_validator
+                .check_image_signature(
+                    image_url,
+                    &image_data.digest,
+                    image_data.manifest_list_digest.as_deref(),
+                    &auth,
+                )
+                .await?;
+        }
+
+        let image_id = create_bundle(&image_data, bundle_dir, &mut self.snapshot)
+            .map_err(|source| PullImageError::FailedToCreateBundle { source })?;
+
+        Ok(Some(ImageInfo {
+            config_digest: image_id,
+            manifest_digest: image_data.digest,
+        }))
+    }
+
+    /// Resolve registry auth for a pull attempt. Logic order:
+    /// 1. the input parameter
+    /// 2. from `self.registry_auth`
+    /// 3. use Anonymous auth
+    async fn resolve_auth(
+        &self,
+        reference: &Reference,
+        auth_info: &Option<&str>,
+        image_url: &str,
+    ) -> PullImageResult<RegistryAuth> {
+        match auth_info {
+            Some(input_auth) => match input_auth.split_once(':') {
+                Some((username, password)) => Ok(RegistryAuth::Basic(
+                    username.to_string(),
+                    password.to_string(),
+                )),
+                None => Err(PullImageError::IllegalRegistryAuth {
+                    image: image_url.into(),
+                    auth_source: format!("input `{input_auth}`"),
+                }),
+            },
+            None => match &self.registry_auth {
+                Some(registry_auth) => registry_auth
+                    .credential_for_reference(reference)
+                    .await
+                    .map_err(|_| PullImageError::IllegalRegistryAuth {
+                        image: image_url.into(),
+                        auth_source: "auth config".into(),
+                    }),
+                None => {
+                    info!("Use Anonymous image registry auth");
+                    Ok(RegistryAuth::Anonymous)
+                }
+            },
+        }
+    }
+
+    /// Record the image reference (both tag and manifest-digest forms) in
+    /// `reference_db` and persist the meta store, so subsequent pulls can be
+    /// served from the local cache without contacting the registry.
+    async fn backfill_reference_db(
+        &self,
+        reference: &Reference,
+        image_url: &str,
+        config_digest: &str,
+        image_digest: &str,
+    ) -> PullImageResult<()> {
+        let meta_file = self
+            .config
+            .work_dir
+            .join(METAFILE)
+            .to_string_lossy()
+            .to_string();
+        {
+            let mut ms = self.meta_store.write().await;
+            backfill_reference_db_entries(
+                &mut ms.reference_db,
+                reference,
+                image_url,
+                config_digest,
+                image_digest,
+            );
+            ms.write_to_file(&meta_file)
+                .context("update meta store failed")
+                .map_err(|source| PullImageError::Internal { source })?;
+        }
+        Ok(())
     }
 
     /// Builds a PullClient for one pull task with the given auth.
@@ -356,38 +501,17 @@ impl ImageClient {
         auth_info: &Option<&str>,
         bundle_dir: &Path,
         decrypt_config: &Option<&str>,
+        reference: &Reference,
         image_url: &str,
     ) -> PullImageResult<ImageInfo> {
+        let task_image_url = task.image_reference.to_string();
         // Try to find a valid registry auth. Logic order
         // 1. the input parameter
         // 2. from self.registry_auth
         // 3. use Anonymous auth
-        let auth = match auth_info {
-            Some(input_auth) => match input_auth.split_once(':') {
-                Some((username, password)) => {
-                    RegistryAuth::Basic(username.to_string(), password.to_string())
-                }
-                None => {
-                    return Err(PullImageError::IllegalRegistryAuth {
-                        image: image_url.into(),
-                        auth_source: format!("input `{input_auth}`"),
-                    });
-                }
-            },
-            None => match &self.registry_auth {
-                Some(registry_auth) => registry_auth
-                    .credential_for_reference(&task.image_reference)
-                    .await
-                    .map_err(|_| PullImageError::IllegalRegistryAuth {
-                        image: image_url.into(),
-                        auth_source: "auth config".into(),
-                    })?,
-                None => {
-                    info!("Use Anonymous image registry auth");
-                    RegistryAuth::Anonymous
-                }
-            },
-        };
+        let auth = self
+            .resolve_auth(&task.image_reference, auth_info, &task_image_url)
+            .await?;
 
         let mut client = self.new_pull_client(&task, &auth)?;
 
@@ -406,7 +530,7 @@ impl ImageClient {
             )
         {
             warn!(
-                "registry rejected the configured credential for {image_url}; retrying anonymously"
+                "registry rejected the configured credential for {task_image_url}; retrying anonymously"
             );
             client = self.new_pull_client(&task, &RegistryAuth::Anonymous)?;
             result = client.pull_manifest().await;
@@ -417,22 +541,37 @@ impl ImageClient {
         let id = image_manifest.config.digest.clone();
 
         // If image has already been populated, just create the bundle.
-        {
+        // Release the read lock before calling create_bundle (which needs
+        // &mut self.snapshot) and before acquiring the write lock to backfill
+        // reference_db.
+        let cached_image_data = {
             let m = self.meta_store.read().await;
-            if let Some(image_data) = &m.image_db.get(&id) {
-                let image_id = create_bundle(image_data, bundle_dir, &mut self.snapshot)
-                    .map_err(|source| PullImageError::FailedToCreateBundle { source })?;
-                return Ok(ImageInfo {
-                    config_digest: image_id.clone(),
-                    manifest_digest: image_digest.clone(),
-                });
+            m.image_db.get(&id).cloned()
+        };
+        if let Some(image_data) = cached_image_data {
+            // A previous pull for this image already produced a bundle; reuse
+            // its config digest instead of re-creating the bundle.
+            let image_id = if bundle_dir.join(BUNDLE_CONFIG).exists() {
+                id.clone()
+            } else {
+                create_bundle(&image_data, bundle_dir, &mut self.snapshot)
+                    .map_err(|source| PullImageError::FailedToCreateBundle { source })?
+            };
+            // Backfill reference_db so future runs skip the network round-trip.
+            if self.config.enable_embedded_image_cache {
+                self.backfill_reference_db(reference, image_url, &id, &image_digest)
+                    .await?;
             }
+            return Ok(ImageInfo {
+                config_digest: image_id,
+                manifest_digest: image_digest.clone(),
+            });
         }
 
         if let Some(signature_validator) = &self.signature_validator {
             signature_validator
                 .check_image_signature(
-                    image_url,
+                    &task_image_url,
                     &image_digest,
                     manifest_list_digest.as_deref(),
                     client.auth,
@@ -442,10 +581,11 @@ impl ImageClient {
 
         let (mut image_data, unique_layers, unique_diff_ids) = create_image_meta(
             &id,
-            image_url,
+            &task_image_url,
             &image_manifest,
             &image_digest,
             &image_config,
+            manifest_list_digest.as_deref(),
         )
         .map_err(|source| PullImageError::Internal { source })?;
 
@@ -477,11 +617,20 @@ impl ImageClient {
             .map_err(|source| PullImageError::FailedToCreateBundle { source })?;
 
         debug!("image id: {image_id}");
-        self.meta_store
-            .write()
-            .await
-            .image_db
-            .insert(image_data.id.clone(), image_data.clone());
+        {
+            let mut ms = self.meta_store.write().await;
+            ms.image_db
+                .insert(image_data.id.clone(), image_data.clone());
+            if self.config.enable_embedded_image_cache {
+                backfill_reference_db_entries(
+                    &mut ms.reference_db,
+                    reference,
+                    image_url,
+                    &image_data.id,
+                    &image_digest,
+                );
+            }
+        }
 
         let meta_file = self
             .config
@@ -502,6 +651,36 @@ impl ImageClient {
     }
 }
 
+/// Insert the tag and manifest-digest forms of `image_url` into `reference_db`,
+/// so that both a tag lookup and a digest lookup hit the embedded image cache.
+///
+/// `reference` is the already-parsed original reference; its `registry()` and
+/// `repository()` are reused to build the digest form instead of re-parsing
+/// `image_url`.
+fn backfill_reference_db_entries(
+    reference_db: &mut HashMap<String, String>,
+    reference: &Reference,
+    image_url: &str,
+    config_digest: &str,
+    image_digest: &str,
+) {
+    reference_db
+        .entry(image_url.to_string())
+        .or_insert_with(|| config_digest.to_string());
+    // Record the manifest-digest form too so callers that resolve the tag to a
+    // digest before calling pull_image (e.g. kata-agent via containerd) hit the
+    // reference_db fast path.
+    let digest_ref = format!(
+        "{}/{}@{}",
+        reference.registry(),
+        reference.repository(),
+        image_digest
+    );
+    reference_db
+        .entry(digest_ref)
+        .or_insert_with(|| config_digest.to_string());
+}
+
 /// Create image meta object with the image info
 /// Return the image meta object, oci descriptors of the unique layers, and unique diff ids.
 fn create_image_meta(
@@ -510,10 +689,12 @@ fn create_image_meta(
     image_manifest: &OciImageManifest,
     image_digest: &str,
     image_config: &str,
+    manifest_list_digest: Option<&str>,
 ) -> anyhow::Result<(ImageMeta, Vec<OciDescriptor>, Vec<String>)> {
     let image_data = ImageMeta {
         id: id.to_string(),
         digest: image_digest.to_string(),
+        manifest_list_digest: manifest_list_digest.map(String::from),
         reference: image_url.to_string(),
         image_config: ImageConfiguration::from_reader(image_config.as_bytes())?,
         ..Default::default()
@@ -702,5 +883,65 @@ mod tests {
         // Verify that the "layers" directory does not exist in the second work directory
         // This confirms that the second image client reused the meta store and layers from the first image client
         assert!(!work_dir_2.path().join("layers").exists());
+    }
+
+    #[test]
+    fn backfills_reference_db_tag_and_digest_forms() {
+        let reference = Reference::try_from("docker.io/library/busybox:latest").unwrap();
+        let config_digest = "sha256:config";
+        let image_digest = "sha256:manifest";
+        let mut reference_db = HashMap::new();
+
+        backfill_reference_db_entries(
+            &mut reference_db,
+            &reference,
+            "docker.io/library/busybox:latest",
+            config_digest,
+            image_digest,
+        );
+
+        assert_eq!(
+            reference_db
+                .get("docker.io/library/busybox:latest")
+                .map(String::as_str),
+            Some(config_digest)
+        );
+        assert_eq!(
+            reference_db
+                .get("docker.io/library/busybox@sha256:manifest")
+                .map(String::as_str),
+            Some(config_digest)
+        );
+    }
+
+    #[test]
+    fn backfill_keeps_existing_reference_db_entries() {
+        let reference = Reference::try_from("docker.io/library/busybox:latest").unwrap();
+        let mut reference_db = HashMap::new();
+        reference_db.insert(
+            "docker.io/library/busybox:latest".to_string(),
+            "sha256:existing".to_string(),
+        );
+
+        backfill_reference_db_entries(
+            &mut reference_db,
+            &reference,
+            "docker.io/library/busybox:latest",
+            "sha256:config",
+            "sha256:manifest",
+        );
+
+        assert_eq!(
+            reference_db
+                .get("docker.io/library/busybox:latest")
+                .map(String::as_str),
+            Some("sha256:existing")
+        );
+        assert_eq!(
+            reference_db
+                .get("docker.io/library/busybox@sha256:manifest")
+                .map(String::as_str),
+            Some("sha256:config")
+        );
     }
 }

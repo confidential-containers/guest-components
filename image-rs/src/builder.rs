@@ -91,6 +91,8 @@ impl ClientBuilder {
 
     __impl_config!(anonymous_fallback_on_unauthorized, bool);
 
+    __impl_config!(enable_embedded_image_cache, bool);
+
     __impl_config!(max_concurrent_layer_downloads_per_image, usize);
 
     pub async fn build(self) -> BuilderResult<ImageClient> {
