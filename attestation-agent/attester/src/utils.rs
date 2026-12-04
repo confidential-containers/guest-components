@@ -191,7 +191,6 @@ fn trim_ccel(mut ccel: Vec<u8>) -> Result<Vec<u8>> {
 }
 
 pub async fn read_eventlog() -> Result<Option<String>> {
-    let aael_path = env::var("AAEL_PATH").unwrap_or(DEFAULT_AAEL_PATH.to_string());
     let mut eventlog = Vec::new();
     if Path::new(CCEL_PATH).exists() {
         let mut file = File::open(CCEL_PATH).await?;
@@ -199,6 +198,12 @@ pub async fn read_eventlog() -> Result<Option<String>> {
         eventlog = trim_ccel(eventlog)?;
     }
 
+    append_aael(eventlog).await
+}
+
+/// Append the AAEL to the firmware's eventlog, which may be empty, and encode the result.
+pub(crate) async fn append_aael(mut eventlog: Vec<u8>) -> Result<Option<String>> {
+    let aael_path = env::var("AAEL_PATH").unwrap_or(DEFAULT_AAEL_PATH.to_string());
     if Path::new(&aael_path).exists() {
         let mut file = File::open(aael_path).await?;
         if eventlog.is_empty() {
