@@ -121,6 +121,30 @@ impl AttestationAgent {
         Ok(())
     }
 
+    /// Make sure the initdata digest is bound to the platform: check it against the register
+    /// that holds it, or, when that register is unset, extend the eventlog's register and record
+    /// an `InitData` event. Call [`Self::init`] first.
+    pub async fn ensure_init_data_bound(&self, alg: HashAlgorithm, digest: &[u8]) -> Result<()> {
+        let res = self
+            .bind_init_data(digest)
+            .await
+            .context("Failed to bind initdata to the platform")?;
+
+        match res {
+            InitDataResult::Ok => info!("Check initdata passed."),
+            InitDataResult::Unsupported => {
+                info!("Platform does not support initdata checking. Jumping.")
+            }
+            InitDataResult::NotBound => {
+                self.measure_init_data(alg, digest)
+                    .await
+                    .context("Failed to measure initdata")?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Bind the initdata digest through an `InitData` event in the eventlog's default register
     /// (RTMR3 on TDX), for when [`AttestationAPIs::bind_init_data`] returns `NotBound`. Needs
     /// the eventlog to be enabled.

@@ -52,11 +52,13 @@ endif
 
 ifeq ($(ATTESTER), none)
     AA_FEATURES := kbs,coco_as,bin,$(RPC)
+    VALIDATOR_FEATURES := bin
     AA_CHECK_FEATURES := kbs,coco_as,bin,ttrpc,grpc
     ATTESTER_PKG_FEATURES := bin
     KBS_PROTOCOL_FEATURES := background_check,passport,bin,aa_ttrpc,pqc-experimental
 else
     AA_FEATURES := kbs,coco_as,bin,$(RPC),$(ATTESTER)
+    VALIDATOR_FEATURES := bin,$(ATTESTER)
     AA_CHECK_FEATURES := kbs,coco_as,bin,ttrpc,grpc,$(ATTESTER)
     ATTESTER_PKG_FEATURES := $(ATTESTER),bin
     KBS_PROTOCOL_FEATURES := background_check,passport,$(ATTESTER),bin,aa_ttrpc,pqc-experimental
@@ -109,6 +111,9 @@ build:
 	cd attestation-agent && $(RUST_FLAGS) cargo build $(release) --no-default-features --features "$(AA_FEATURES)" $(binary) $(LIBC_FLAG)
 	mv $(TARGET_DIR)/$(binary_name) $(TARGET)
 
+initdata-validator:
+	cd attestation-agent && $(RUST_FLAGS) cargo build $(release) --no-default-features --features "$(VALIDATOR_FEATURES)" --bin initdata-validator $(LIBC_FLAG)
+
 TARGET := $(TARGET_DIR)/$(BIN_NAME)
 
 lint:
@@ -142,4 +147,5 @@ help:
 	@echo "==========================Help========================================="
 	@echo "build/lint/test share ATTESTER (ARCH picks the default attester)"
 	@echo "build: make [DEBUG=1] [LIBC=(musl)] [ARCH=(x86_64/s390x/ppc64le)] [ATTESTER=all-attesters]"
+	@echo "build the initdata validator: make initdata-validator [same options as build]"
 	@echo "install: make install [DESTDIR=/path/to/target] [LIBC=(musl)]"

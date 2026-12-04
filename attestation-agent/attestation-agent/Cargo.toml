@@ -19,6 +19,10 @@ required-features = ["bin", "ttrpc"]
 name = "ttrpc-aa-client"
 required-features = ["bin", "ttrpc"]
 
+[[bin]]
+name = "initdata-validator"
+required-features = ["bin"]
+
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
