@@ -4,28 +4,33 @@
 //
 
 use super::{Attester, InitDataResult, TeeEvidence};
-use crate::utils::truncate_digest;
+use crate::utils::append_aael;
 pub mod utils;
 
 use self::utils::{
     TpmQuote, detect_tpm_device, extend_pcr, get_ak_handle, get_quote, read_ak_public_key,
     read_all_pcrs,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use kbs_types::HashAlgorithm;
 use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
+use std::path::Path;
 use tracing::info;
 
-const PCR_SLOT_8: u64 = 8;
 const TPM_REPORT_DATA_SIZE: usize = 32;
 const TPM_HASH_ALGORITHM: &str = "SHA256";
 
 /// Evidence structure for the TPM Attester.
+///
+/// `cc_eventlog` is the base64-encoded runtime eventlog (AAEL in TCG2 encoding), or `None`
+/// when there is no runtime eventlog.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Evidence {
     pub tpm_quote: TpmQuote,
     pub ak_public: String,
+    pub cc_eventlog: Option<String>,
 }
 
 /// TpmAttester struct holds the path to the detected TPM device.
@@ -55,6 +60,21 @@ impl TpmAttester {
     }
 }
 
+/// The firmware's eventlog for `tpm_device` (e.g. `/dev/tpmrm0`), if the kernel exposes one,
+/// followed by the AAEL.
+async fn read_eventlog(tpm_device: &str) -> Result<Option<String>> {
+    let index = tpm_device.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let path = Path::new("/sys/kernel/security")
+        .join(format!("tpm{index}"))
+        .join("binary_bios_measurements");
+    let boot_log = match tokio::fs::read(&path).await {
+        Ok(log) => log,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).context(format!("read {}", path.display())),
+    };
+    append_aael(boot_log).await
+}
+
 /// Detects if the platform is supported by checking if a TpmAttester can be created.
 pub fn detect_platform() -> bool {
     TpmAttester::new().is_ok()
@@ -78,6 +98,7 @@ impl Attester for TpmAttester {
         let evidence = Evidence {
             tpm_quote,
             ak_public: base64::engine::general_purpose::STANDARD.encode(ak_public_bytes),
+            cc_eventlog: read_eventlog(&self.tpm_device).await?,
         };
         Ok(serde_json::to_value(&evidence)?)
     }
@@ -98,13 +119,10 @@ impl Attester for TpmAttester {
         Ok(())
     }
 
-    /// Bind init data for the TPM attester (extends PCR 8).
-    async fn bind_init_data(&self, init_data_digest: &[u8]) -> Result<InitDataResult> {
-        let digest = truncate_digest::<32>(init_data_digest)?;
-        // Use the stored tpm_device path.
-        extend_pcr(&self.tpm_device, digest.to_vec(), PCR_SLOT_8)
-            .map_err(|e| anyhow!("Failed to extend PCR for init data: {e}"))?;
-        Ok(InitDataResult::Ok)
+    /// A TPM has no register reserved for initdata, and PCR 8 may already hold boot loader
+    /// measurements, so AA binds the digest with an `InitData` event in the eventlog instead.
+    async fn bind_init_data(&self, _init_data_digest: &[u8]) -> Result<InitDataResult> {
+        Ok(InitDataResult::NotBound)
     }
 
     fn pcr_to_ccmr(&self, pcr_index: u64) -> u64 {
