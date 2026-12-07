@@ -4875,9 +4875,9 @@ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 
 [[package]]
 name = "pathrs"
-version = "0.2.6"
+version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd74b8fd656302d50059a07147444e46d6c2f162656271cf626e8ff3fad4cce8"
+checksum = "8387abfe1abfaf4b7e3729e9511d1a06d8cca25b2ef69deec2f054de1a72b082"
 dependencies = [
  "bitflags 2.13.1",
  "itertools 0.15.0",
