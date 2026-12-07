@@ -3748,8 +3748,6 @@ dependencies = [
  "jose-b64",
  "jose-jwa",
  "p256",
- "p384",
- "rsa",
  "serde",
  "zeroize",
 ]
