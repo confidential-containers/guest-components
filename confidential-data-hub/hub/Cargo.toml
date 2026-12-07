@@ -49,7 +49,7 @@ image-rs = { path = "../../image-rs", default-features = false, features = [
     "kata-cc",
 ] }
 jose-jwa = "0.1.2"
-jose-jwk = "0.1.2"
+jose-jwk = { version = "0.1.2", default-features = false, features = ["p256"] }
 jose-jws = "0.1.2"
 kms = { path = "../kms", default-features = false }
 nix.workspace = true
