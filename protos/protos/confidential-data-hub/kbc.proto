@@ -1,0 +1,36 @@
+//
+// Copyright (c) 2026 The Confidential Containers Authors
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// API between Confidential Data Hub (client) and an external resource
+// provider (server) listening on a local unix socket inside the TEE.
+//
+// Compatibility: fields may only be added. Incompatible changes require a
+// new package version.
+//
+// Errors are returned as ttrpc status codes:
+// - NOT_FOUND:          the resource does not exist
+// - PERMISSION_DENIED:  attestation or authorization failed
+// - UNAVAILABLE:        the provider's backend is temporarily unreachable
+// - INVALID_ARGUMENT:   the resource URI is malformed or not supported
+// Any other code is treated as an internal provider error.
+
+syntax = "proto3";
+
+package resource_provider.v1;
+
+message GetResourceRequest {
+    // Resource URI in the CDH format, e.g. `kbs:///<repository>/<type>/<tag>`.
+    string resource_uri = 1;
+}
+
+message GetResourceResponse {
+    // Plaintext resource content.
+    bytes resource = 1;
+}
+
+service KbcService {
+    rpc GetResource(GetResourceRequest) returns (GetResourceResponse) {};
+}
