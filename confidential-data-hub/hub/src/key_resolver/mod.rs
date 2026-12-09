@@ -426,4 +426,73 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case("kms://my-key")]
+    #[case("kbs:///default/kek/1")]
+    #[tokio::test]
+    #[serial]
+    async fn unwrap_key_ok(#[case] uri: &str) {
+        let plaintext_dek = b"plaintext-dek".to_vec();
+        let kek = vec![7u8; 32];
+        let iv = vec![3u8; 12];
+
+        // Keep the tempfile guard alive for the whole test: the offline-fs
+        // resource file must still exist when the resolver is constructed.
+        let _file = uri
+            .starts_with("kbs://")
+            .then(|| provision_offline_fs_resource("default/kek/1", &kek));
+
+        let (wrapped_dek, params) = if uri.starts_with("kms://") {
+            (b"wrapped-dek".to_vec(), UnwrapParams::default())
+        } else {
+            let wrapped_dek = crypto::encrypt(
+                Zeroizing::new(kek),
+                plaintext_dek.clone(),
+                iv.clone(),
+                WrapType::Aes256Gcm,
+            )
+            .unwrap();
+            let params = UnwrapParams {
+                wrap_type: Some(WrapType::Aes256Gcm),
+                iv: Some(STANDARD.encode(iv)),
+                annotations: Annotations::default(),
+            };
+            (wrapped_dek, params)
+        };
+
+        let resolver = resolver(Some(mock_kms_client())).await;
+        let dek = resolver
+            .unwrap_key(uri, &STANDARD.encode(&wrapped_dek), params)
+            .await
+            .unwrap();
+        assert_eq!(&*dek, &plaintext_dek);
+        std::env::remove_var(EXTRA_FILE_PATH_ENV_VAR);
+    }
+
+    // The kbs case needs no offline-fs resource: `wrap_type`/`iv` are
+    // validated before the KEK is fetched. Only the error variant is
+    // compared (`KeyResolverError` is not `PartialEq`), so field values
+    // in the expected errors are placeholders.
+    #[rstest]
+    #[case("kms://my-key", STANDARD.encode(b"wrapped-dek"), KeyResolverError::KmsClientNotConfigured)]
+    #[case("file:///tmp/kek", STANDARD.encode(b"wrapped-dek"), KeyResolverError::IllegalKeyScheme(String::new()))]
+    #[case("kms://my-key", "not-base64!@#".into(), KeyResolverError::Base64DecodeFailed { source: STANDARD.decode("!").unwrap_err(), context: "" })]
+    #[case("kbs:///default/kek/1", STANDARD.encode(b"wrapped-dek"), KeyResolverError::InvalidUnwrapParams(""))]
+    #[tokio::test]
+    async fn unwrap_key_err(
+        #[case] uri: &str,
+        #[case] wrapped_dek: String,
+        #[case] expected: KeyResolverError,
+    ) {
+        let resolver = resolver(None).await;
+        let err = resolver
+            .unwrap_key(uri, &wrapped_dek, UnwrapParams::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            std::mem::discriminant(&err),
+            std::mem::discriminant(&expected),
+            "unexpected error: {err:?}"
+        );
+    }
 }
