@@ -17,14 +17,123 @@
 //! - `file://<path>`: read from the local filesystem (`get_secret` only).
 //!   This is for internal callers; the public GetResource API rejects file URIs.
 
+use std::sync::Arc;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
+use crypto::WrapType;
+use kms::{new_decryptor, new_getter, Decrypter, Getter};
 use resource_uri::ResourceUri;
+use thiserror::Error;
+use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
 pub mod kbc;
 pub use kbc::KbcClient;
 pub use kms::Annotations;
+
+use crate::KmsConfig;
+
+pub type Result<T> = std::result::Result<T, KeyResolverError>;
+
+#[derive(Error, Debug)]
+pub enum KeyResolverError {
+    #[error("failed to get resource: {source}")]
+    GetResource {
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("failed to read file: {source}")]
+    FileRead {
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("illegal key scheme: {0}")]
+    IllegalKeyScheme(String),
+
+    #[error("KMS client not configured. Set `[kms]` section in CDH config to configure.")]
+    KmsClientNotConfigured,
+
+    #[error("KMS error ({context}): {source}")]
+    KmsError {
+        #[source]
+        source: kms::Error,
+        context: &'static str,
+    },
+
+    #[error("base64 decoding failed when {context}")]
+    Base64DecodeFailed {
+        #[source]
+        source: base64::DecodeError,
+        context: &'static str,
+    },
+
+    #[error("invalid unwrap parameters: {0}")]
+    InvalidUnwrapParams(&'static str),
+
+    #[error("failed to decrypt wrapped key: {source}")]
+    DecryptFailed {
+        #[source]
+        source: anyhow::Error,
+    },
+}
+
+/// A KMS client bundling the two in-guest operations. The decrypter is
+/// wrapped in a mutex because [`Decrypter::decrypt`] requires `&mut self`.
+pub struct KmsClient {
+    provider: String,
+    kms_secret_getter: Arc<dyn Getter>,
+    key_unwrapper: Arc<Mutex<Box<dyn Decrypter>>>,
+}
+
+impl KmsClient {
+    pub async fn new(kms_config: KmsConfig) -> Result<Self> {
+        let kms_secret_getter = new_getter(&kms_config.name, kms_config.settings.clone())
+            .await
+            .map_err(|source| KeyResolverError::KmsError {
+                context: "create KMS getter",
+                source,
+            })?;
+        let key_unwrapper = new_decryptor(&kms_config.name, kms_config.settings)
+            .await
+            .map_err(|source| KeyResolverError::KmsError {
+                context: "create KMS decrypter",
+                source,
+            })?;
+
+        Ok(Self::from_clients(
+            kms_config.name,
+            Arc::from(kms_secret_getter),
+            key_unwrapper,
+        ))
+    }
+
+    /// Assemble a client from pre-built trait objects.
+    pub fn from_clients(
+        provider: String,
+        kms_secret_getter: Arc<dyn Getter>,
+        key_unwrapper: Box<dyn Decrypter>,
+    ) -> Self {
+        Self {
+            provider,
+            kms_secret_getter,
+            key_unwrapper: Arc::new(Mutex::new(key_unwrapper)),
+        }
+    }
+}
+
+/// Extra parameters to unwrap a wrapped DEK, depending on the URI scheme.
+#[derive(Default)]
+pub struct UnwrapParams {
+    /// Algorithm used to wrap the DEK. Required for `kbs://` URIs.
+    pub wrap_type: Option<WrapType>,
+
+    /// Base64-encoded IV of the wrapped DEK. Required for `kbs://` URIs.
+    pub iv: Option<String>,
+
+    /// KMS-specific crypto context. Used for `kms://` URIs.
+    pub annotations: Annotations,
+}
 
 pub struct KeyResolver {
     kbc_client: KbcClient,
