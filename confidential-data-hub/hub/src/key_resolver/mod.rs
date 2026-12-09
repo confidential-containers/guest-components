@@ -279,3 +279,151 @@ impl KeyResolver {
         Ok(Zeroizing::new(dek))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use crypto::WrapType;
+    use kms::Annotations;
+    use rstest::rstest;
+    use serial_test::serial;
+    use zeroize::Zeroizing;
+
+    use super::kbc::{offline_fs::EXTRA_FILE_PATH_ENV_VAR, KbcClient};
+    use super::{KeyResolver, KeyResolverError, KmsClient, UnwrapParams};
+    use crate::KbcConfig;
+
+    struct MockGetter;
+
+    #[async_trait]
+    impl kms::Getter for MockGetter {
+        async fn get_secret(&self, name: &str, _: &Annotations) -> kms::Result<Vec<u8>> {
+            assert_eq!(name, "my-secret");
+            Ok(b"kms-secret".to_vec())
+        }
+    }
+
+    struct MockDecrypter;
+
+    #[async_trait]
+    impl kms::Decrypter for MockDecrypter {
+        async fn decrypt(
+            &mut self,
+            ciphertext: &[u8],
+            key_id: &str,
+            _: &Annotations,
+        ) -> kms::Result<Vec<u8>> {
+            assert_eq!(key_id, "my-key");
+            assert_eq!(ciphertext, b"wrapped-dek");
+            Ok(b"plaintext-dek".to_vec())
+        }
+    }
+
+    fn mock_kms_client() -> KmsClient {
+        KmsClient::from_clients("mock".into(), Arc::new(MockGetter), Box::new(MockDecrypter))
+    }
+
+    async fn resolver(kms_client: Option<KmsClient>) -> KeyResolver {
+        let kbc_client = KbcClient::new(&KbcConfig::OfflineFs {}, "")
+            .await
+            .expect("failed to create kbc client");
+        KeyResolver::new(kbc_client, kms_client)
+    }
+
+    /// Write an offline-fs-kbc resource file and point the env var to it.
+    /// Must be used together with `#[serial]`.
+    fn provision_offline_fs_resource(resource_path: &str, value: &[u8]) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let content = serde_json::json!({ resource_path: STANDARD.encode(value) }).to_string();
+        std::fs::write(file.path(), content).unwrap();
+        std::env::set_var(EXTRA_FILE_PATH_ENV_VAR, file.path());
+        file
+    }
+
+    #[tokio::test]
+    async fn get_secret_from_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"file-passphrase").unwrap();
+
+        let resolver = resolver(None).await;
+        let uri = format!("file://{}", file.path().to_str().unwrap());
+        let key = resolver
+            .get_secret(&uri, &Annotations::default())
+            .await
+            .unwrap();
+        assert_eq!(&*key, b"file-passphrase");
+    }
+
+    #[rstest]
+    #[case("kms://my-secret", b"kms-secret")]
+    #[case("kbs:///default/luks/key", b"kbs-passphrase")]
+    #[tokio::test]
+    #[serial]
+    async fn get_secret_ok(#[case] uri: &str, #[case] expected: &[u8]) {
+        use crate::key_resolver::kbc::offline_fs::EXTRA_FILE_PATH_ENV_VAR;
+
+        let _file = provision_offline_fs_resource("default/luks/key", b"kbs-passphrase");
+        let resolver = resolver(Some(mock_kms_client())).await;
+        let key = resolver
+            .get_secret(uri, &Annotations::default())
+            .await
+            .unwrap();
+        assert_eq!(&*key, expected);
+        std::env::remove_var(EXTRA_FILE_PATH_ENV_VAR);
+    }
+
+    #[tokio::test]
+    async fn get_secret_passes_annotations() {
+        struct AnnotationChecker;
+
+        #[async_trait]
+        impl kms::Getter for AnnotationChecker {
+            async fn get_secret(&self, _: &str, annotations: &Annotations) -> kms::Result<Vec<u8>> {
+                assert_eq!(
+                    annotations.get("version_stage").and_then(|v| v.as_str()),
+                    Some("AWSCURRENT")
+                );
+                Ok(b"kms-secret".to_vec())
+            }
+        }
+
+        let kms_client = KmsClient::from_clients(
+            "mock".into(),
+            Arc::new(AnnotationChecker),
+            Box::new(MockDecrypter),
+        );
+        let resolver = resolver(Some(kms_client)).await;
+        let annotations =
+            Annotations::from_iter([("version_stage".into(), serde_json::json!("AWSCURRENT"))]);
+        resolver
+            .get_secret("kms://my-secret", &annotations)
+            .await
+            .unwrap();
+    }
+
+    #[rstest]
+    #[case("kms://my-secret", KeyResolverError::KmsClientNotConfigured)]
+    #[case("sealed.mock-jws", KeyResolverError::IllegalKeyScheme(String::new()))]
+    #[case(
+        "https://example.com/key",
+        KeyResolverError::IllegalKeyScheme(String::new())
+    )]
+    #[case("plain-text", KeyResolverError::IllegalKeyScheme(String::new()))]
+    #[tokio::test]
+    async fn get_secret_err(#[case] uri: &str, #[case] expected: KeyResolverError) {
+        let resolver = resolver(None).await;
+        let err = resolver
+            .get_secret(uri, &Annotations::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            std::mem::discriminant(&err),
+            std::mem::discriminant(&expected),
+            "unexpected error: {err:?}"
+        );
+    }
+
+}
