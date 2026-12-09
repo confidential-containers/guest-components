@@ -11,10 +11,79 @@ use std::{collections::HashMap, str::FromStr};
 
 use super::error::Result;
 
+use crate::key_resolver::{KeyResolver, KeyResolverError};
+use crate::secret::{self, SecretError};
 use async_trait::async_trait;
-
+use kms::Annotations;
 use serde::Deserialize;
 use strum::EnumString;
+use thiserror::Error;
+use tracing::debug;
+use zeroize::Zeroizing;
+
+/// Error resolving a storage key reference.
+#[derive(Error, Debug)]
+pub enum KeyError {
+    #[error("failed to unseal sealed secret: {0}")]
+    UnsealSecret(#[from] SecretError),
+
+    #[error("failed to resolve key: {0}")]
+    ResolveKey(#[from] KeyResolverError),
+
+    #[error("required key `{0}` was not resolved")]
+    MissingKey(&'static str),
+}
+
+/// Resolve a storage key reference to plaintext bytes.
+///
+/// - `sealed.*`: unseal a sealed secret through the top-level secret module.
+/// - `kbs://`, `file://`, `kms://`: resolve through the key resolver.
+///
+/// Only called by `resolve_keys`; plugins never resolve keys themselves.
+pub(crate) async fn get_plaintext_key(
+    key_uri: &str,
+    key_resolver: &KeyResolver,
+    skip_verification: bool,
+) -> std::result::Result<Zeroizing<Vec<u8>>, KeyError> {
+    let key = if key_uri.starts_with("sealed.") {
+        debug!("get key from sealed secret");
+        secret::unseal_secret(key_uri.as_bytes(), skip_verification, key_resolver).await?
+    } else {
+        debug!("get key from {key_uri}");
+        key_resolver
+            .get_secret(key_uri, &Annotations::default())
+            .await?
+            .to_vec()
+    };
+    Ok(Zeroizing::new(key))
+}
+
+/// A key a storage plugin needs, declared before mounting.
+pub struct KeyRequest {
+    /// Plugin-defined slot name used to look up the resolved key, e.g. "key".
+    pub slot: &'static str,
+    /// Key reference: `sealed.*`, `kbs://`, `file://` or `kms://`.
+    pub uri: String,
+}
+
+/// Plaintext keys resolved by the top layer, indexed by slot. Values are
+/// zeroized on drop. This is just a `HashMap`; plugins look up by slot.
+pub type ResolvedKeys = HashMap<&'static str, Zeroizing<Vec<u8>>>;
+
+/// Phase B: Resolve every requested key through the single key-resolution path,
+/// before any mount side effect happens.
+pub(crate) async fn resolve_keys(
+    requests: &[KeyRequest],
+    key_resolver: &KeyResolver,
+    skip_verification: bool,
+) -> std::result::Result<ResolvedKeys, KeyError> {
+    let mut keys = ResolvedKeys::new();
+    for request in requests {
+        let key = get_plaintext_key(&request.uri, key_resolver, skip_verification).await?;
+        keys.insert(request.slot, key);
+    }
+    Ok(keys)
+}
 
 #[derive(EnumString, PartialEq, Debug)]
 pub enum Volume {
@@ -44,33 +113,40 @@ pub struct Storage {
 }
 
 #[async_trait]
-pub trait SecureMount {
-    /// Mount the volume to `mount_point` due to the given options.
+pub trait SecureMount: Send {
+    /// Phase A: Parse `options` and declare which keys this volume needs.
+    fn key_requests(&self, options: &HashMap<String, String>) -> Result<Vec<KeyRequest>>;
+
+    /// Phase C: mount the volume to `mount_point` using already-resolved `keys`.
     async fn mount(
         &mut self,
         options: &HashMap<String, String>,
+        keys: &ResolvedKeys,
         flags: &[String],
         mount_point: &str,
     ) -> Result<()>;
 }
 
 impl Storage {
-    pub async fn mount(&self) -> Result<String> {
-        let volume_type = Volume::from_str(&self.volume_type)?;
-        match volume_type {
+    pub async fn mount(
+        &self,
+        key_resolver: &KeyResolver,
+        skip_verification: bool,
+    ) -> Result<String> {
+        let mut plugin: Box<dyn SecureMount> = match Volume::from_str(&self.volume_type)? {
             #[cfg(feature = "aliyun")]
-            Volume::AliOss => {
-                let mut oss = aliyun::Oss {};
-                oss.mount(&self.options, &self.flags, &self.mount_point)
-                    .await?;
-                Ok(self.mount_point.clone())
-            }
-            Volume::BlockDevice => {
-                let mut bd = blockdevice::BlockDevice::default();
-                bd.mount(&self.options, &self.flags, &self.mount_point)
-                    .await?;
-                Ok(self.mount_point.clone())
-            }
-        }
+            Volume::AliOss => Box::new(aliyun::Oss::default()),
+            Volume::BlockDevice => Box::new(blockdevice::BlockDevice::default()),
+        };
+
+        // Phase A: the plugin declares which keys it needs (pure, no side effects).
+        let requests = plugin.key_requests(&self.options)?;
+        // Phase B: resolve all keys up front, before any mount side effect.
+        let keys = resolve_keys(&requests, key_resolver, skip_verification).await?;
+        // Phase C: mount with the resolved keys.
+        plugin
+            .mount(&self.options, &keys, &self.flags, &self.mount_point)
+            .await?;
+        Ok(self.mount_point.clone())
     }
 }

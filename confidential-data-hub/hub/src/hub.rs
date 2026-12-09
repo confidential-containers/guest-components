@@ -3,14 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::{collections::HashMap, path::Path};
+use std::path::{Path, PathBuf};
 
 /// Base directory for CDH runtime data.
 pub(crate) const CDH_BASE_DIR: &str = "/run/confidential-containers/cdh";
 
 use async_trait::async_trait;
+use const_format::concatcp;
 use image_rs::{builder::ClientBuilder, config::ImageConfig, image::ImageClient};
-use kms::{Annotations, ProviderSettings};
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, info, warn};
 
@@ -21,12 +21,16 @@ use protos::ttrpc::aa::attestation_agent::{
 #[cfg(feature = "ttrpc")]
 use protos::ttrpc::aa::attestation_agent_ttrpc::AttestationAgentServiceClient;
 
+use crate::key_resolver::{KbcClient, KeyResolver, KmsClient};
 use crate::storage::volume_type::Storage;
 use crate::{image, secret, CdhConfig, DataHub, Error, Result};
 
+/// Directory for KBC resources (credentials, etc.) fetched at init, see the `[[credentials]]`
+/// sections in CDH's `config.toml` file, for an example, see `example.config.toml`.
+const KBS_RESOURCE_STORAGE_DIR: &str = concatcp!(CDH_BASE_DIR, "/kbs");
+
 pub struct Hub {
-    #[allow(dead_code)]
-    pub(crate) credentials: HashMap<String, String>,
+    key_resolver: KeyResolver,
     image_client: OnceCell<Mutex<ImageClient>>,
     #[cfg(feature = "ttrpc")]
     aa_client: OnceCell<Option<AttestationAgentServiceClient>>,
@@ -38,22 +42,86 @@ impl Hub {
         config
             .set_configuration_envs()
             .map_err(|e| Error::InitializationFailed(format!("set configuration envs: {e:?}")))?;
-        let credentials = config
-            .credentials
-            .iter()
-            .map(|it| (it.path.clone(), it.resource_uri.clone()))
-            .collect();
 
-        let mut hub = Self {
-            credentials,
+        let kbc_client = KbcClient::new(&config.kbc, &config.aa.aa_socket)
+            .await
+            .map_err(|e| Error::KbcClientInitialization { source: e.into() })?;
+
+        let kms_client = match config.kms.clone() {
+            Some(kms_config) => Some(KmsClient::new(kms_config).await.map_err(|e| {
+                Error::InitializationFailed(format!("create KMS client failed: {e:?}"))
+            })?),
+            None => None,
+        };
+
+        let key_resolver = KeyResolver::new(kbc_client, kms_client);
+
+        let hub = Self {
+            key_resolver,
             config,
             image_client: OnceCell::const_new(),
             #[cfg(feature = "ttrpc")]
             aa_client: OnceCell::const_new(),
         };
 
-        hub.init().await?;
+        hub.init_kbs_resources().await?;
+
         Ok(hub)
+    }
+
+    pub(crate) async fn init_kbs_resources(&self) -> Result<()> {
+        let credentials = &self.config.credentials;
+        // check the validity of the credential paths.
+        for credential in credentials {
+            if !is_path_valid(&credential.path) {
+                return Err(Error::InitializationFailed(format!(
+                    "illegal path to put credential : {}",
+                    credential.path
+                )));
+            }
+        }
+
+        tokio::fs::create_dir_all(KBS_RESOURCE_STORAGE_DIR)
+            .await
+            .map_err(|e| {
+                Error::InitializationFailed(format!(
+                    "Create {KBS_RESOURCE_STORAGE_DIR} dir failed {e:?}."
+                ))
+            })?;
+
+        for credential in credentials {
+            let content = self
+                .key_resolver
+                .get_secret(&credential.resource_uri, &Default::default())
+                .await
+                .map_err(|e| {
+                    Error::InitializationFailed(format!("kbs client get resource failed: {e:?}"))
+                })?;
+
+            let target_path = PathBuf::from(&credential.path);
+
+            debug!(
+                "Get config item {} from KBS and put to {}",
+                credential.resource_uri,
+                target_path.as_os_str().to_string_lossy()
+            );
+
+            if let Some(parent) = target_path.parent() {
+                tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                    Error::InitializationFailed(format!("create dir {parent:?} failed: {e:?}"))
+                })?;
+            }
+
+            tokio::fs::write(target_path, &*content)
+                .await
+                .map_err(|e| {
+                    Error::InitializationFailed(format!(
+                        "write kbs initialization file failed: {e:?}"
+                    ))
+                })?;
+        }
+
+        Ok(())
     }
 }
 
@@ -62,7 +130,12 @@ impl DataHub for Hub {
     async fn unseal_secret(&self, secret: Vec<u8>) -> Result<Vec<u8>> {
         info!("unseal secret called");
 
-        let res = secret::unseal_secret(&secret).await?;
+        let res = secret::unseal_secret(
+            &secret,
+            self.config.skip_sealed_secret_verification,
+            &self.key_resolver,
+        )
+        .await?;
 
         Ok(res)
     }
@@ -70,28 +143,28 @@ impl DataHub for Hub {
     async fn unwrap_key(&self, annotation_packet: &[u8]) -> Result<Vec<u8>> {
         info!("unwrap key called");
 
-        let lek = image::unwrap_key(annotation_packet).await?;
+        let lek = image::unwrap_key(annotation_packet, &self.key_resolver).await?;
         Ok(lek)
     }
 
     async fn get_resource(&self, uri: String) -> Result<Vec<u8>> {
         info!("get resource called: {uri}");
-        // to initialize a get_resource_provider client we do not need the ProviderSettings.
-        let client = kms::new_getter("kbs", ProviderSettings::default())
+        let res = self
+            .key_resolver
+            .get_secret(&uri, &Default::default())
             .await
-            .map_err(|e| Error::KbsClient { source: e })?;
-
-        // to get resource using a get_resource_provider client we do not need the Annotations.
-        let res = client
-            .get_secret(&uri, &Annotations::default())
-            .await
-            .map_err(|e| Error::GetResource { source: e })?;
-        Ok(res)
+            .map_err(|e| Error::GetResource { source: e.into() })?;
+        Ok(res.to_vec())
     }
 
     async fn secure_mount(&self, storage: Storage) -> Result<String> {
         info!("secure mount called");
-        let res = storage.mount().await?;
+        let res = storage
+            .mount(
+                &self.key_resolver,
+                self.config.skip_sealed_secret_verification,
+            )
+            .await?;
         Ok(res)
     }
 
@@ -200,4 +273,32 @@ async fn initialize_aa_client(aa_socket: &str) -> Result<Option<AttestationAgent
         })?;
     let client = AttestationAgentServiceClient::new(c);
     Ok(Some(client))
+}
+
+/// This function helps to check if a path is valid, including:
+/// - it does not have any `..`
+/// - it does not have any `.`
+/// - it starts with [`KBS_RESOURCE_STORAGE_DIR`]
+///
+/// The checks are done avoid unexpected path attacks, such as putting a file
+/// to random path in the guest.
+fn is_path_valid(path: &str) -> bool {
+    path.starts_with(KBS_RESOURCE_STORAGE_DIR) && !path.split('/').any(|it| it == ".." || it == ".")
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::{is_path_valid, KBS_RESOURCE_STORAGE_DIR};
+
+    #[rstest]
+    #[case("/etc/config.toml".into(), false)]
+    #[case(format!("{KBS_RESOURCE_STORAGE_DIR}/../../config.toml",), false)]
+    #[case(format!("{KBS_RESOURCE_STORAGE_DIR}/kms-credential/../../../config.toml"), false)]
+    #[case(format!("{KBS_RESOURCE_STORAGE_DIR}/kms-credential/./config.toml"), false)]
+    #[case(format!("{KBS_RESOURCE_STORAGE_DIR}/kms-credential/aliyun/config.toml"), true)]
+    fn path_valid(#[case] path: String, #[case] res: bool) {
+        assert_eq!(is_path_valid(&path), res);
+    }
 }

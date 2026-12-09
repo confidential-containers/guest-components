@@ -11,6 +11,7 @@ use const_format::concatcp;
 use jose_jwa::Signing;
 use jose_jwk::{EcCurves, Jwk};
 use jose_jws::{Flattened, Protected, Unprotected};
+use kms::Annotations;
 use p256::ecdsa::{signature::Signer, SigningKey};
 use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -18,9 +19,8 @@ use std::fs;
 
 use self::layout::{envelope::EnvelopeSecret, vault::VaultSecret};
 
-use kms::{Annotations, ProviderSettings};
-
 use crate::hub::CDH_BASE_DIR;
+use crate::key_resolver::KeyResolver;
 use resource_uri::ResourceUri;
 
 pub use error::{Result, SecretError};
@@ -45,32 +45,35 @@ pub struct Secret {
 
 pub const VERSION: &str = "0.1.0";
 
-pub async fn unseal_secret(secret: &[u8]) -> Result<Vec<u8>> {
+pub async fn unseal_secret(
+    secret: &[u8],
+    skip_verification: bool,
+    key_resolver: &KeyResolver,
+) -> Result<Vec<u8>> {
     let secret_string = String::from_utf8(secret.to_vec())
         .map_err(|_| SecretError::ParseFailed("Secret string must be UTF-8"))?;
 
-    let skip_verification =
-        std::env::var("SKIP_SEALED_SECRET_VERIFICATION").unwrap_or("".to_string()) == "true";
-
-    let secret = Secret::from_signed_base64_string(secret_string, skip_verification).await?;
-    secret.unseal().await
+    let secret =
+        Secret::from_signed_base64_string(secret_string, skip_verification, key_resolver).await?;
+    secret.unseal(key_resolver).await
 }
 
 impl Secret {
-    pub async fn unseal(&self) -> Result<Vec<u8>> {
+    pub async fn unseal(&self, key_resolver: &KeyResolver) -> Result<Vec<u8>> {
         if self.version != VERSION {
             return Err(SecretError::VersionError);
         }
 
         match &self.r#type {
-            SecretContent::Envelope(env) => env.unseal().await.map_err(Into::into),
-            SecretContent::Vault(v) => v.unseal().await.map_err(Into::into),
+            SecretContent::Envelope(env) => env.unseal(key_resolver).await.map_err(Into::into),
+            SecretContent::Vault(v) => v.unseal(key_resolver).await.map_err(Into::into),
         }
     }
 
     pub async fn from_signed_base64_string(
         secret: String,
         skip_verification: bool,
+        key_resolver: &KeyResolver,
     ) -> Result<Self> {
         let payload = match skip_verification {
             false => {
@@ -97,7 +100,7 @@ impl Secret {
 
                 let sig = jws.signature.signature.to_vec();
 
-                let verification_key = Secret::get_kid(kid).await?;
+                let verification_key = Secret::get_kid(kid, key_resolver).await?;
 
                 // Try validating the secret with the key using whatever
                 // algorithm is specified in the JWS header.
@@ -139,17 +142,17 @@ impl Secret {
     }
 
     /// Given a key id, get the key.
-    /// If the key id is in the form of a resource URI, use the KMS.
-    /// Otherwise, look for a local credential (provisioned to the fs
-    /// at CDH startup).
-    async fn get_kid(kid: &String) -> Result<Vec<u8>> {
+    /// If the key id is in the form of a resource URI, resolve it via the
+    /// key resolver. Otherwise, look for a local credential (provisioned
+    /// to the fs at CDH startup).
+    async fn get_kid(kid: &String, key_resolver: &KeyResolver) -> Result<Vec<u8>> {
         if ResourceUri::try_from(kid.as_str()).is_ok() {
-            let verification_key = kms::new_getter("kbs", ProviderSettings::default())
-                .await?
+            let verification_key = key_resolver
                 .get_secret(kid, &Annotations::default())
-                .await?;
+                .await
+                .map_err(|e| SecretError::KeyResolverError { source: e.into() })?;
 
-            return Ok(verification_key);
+            return Ok(verification_key.to_vec());
         }
 
         // Get key as local credential.
@@ -237,9 +240,13 @@ mod tests {
     use rstest::rstest;
     use serial_test::serial;
 
-    use crate::secret::layout::{
-        envelope::EnvelopeSecret,
-        vault::{Annotations, ProviderSettings, VaultSecret},
+    use crate::{
+        key_resolver::{KbcClient, KeyResolver},
+        secret::layout::{
+            envelope::EnvelopeSecret,
+            vault::{Annotations, ProviderSettings, VaultSecret},
+        },
+        KbcConfig,
     };
 
     use super::{Secret, SecretContent, SIGNING_CREDENTIALS_PATH};
@@ -298,9 +305,14 @@ mod tests {
             .to_signed_base64_string(jwk, kid)
             .expect("serialization failed");
 
-        let secret_from_string = Secret::from_signed_base64_string(secret_string, false)
+        let kbc_client = KbcClient::new(&KbcConfig::OfflineFs {}, "")
             .await
-            .expect("deserialization failed");
+            .expect("failed to create kbc client");
+        let key_resolver = KeyResolver::new(kbc_client, None);
+        let secret_from_string =
+            Secret::from_signed_base64_string(secret_string, false, &key_resolver)
+                .await
+                .expect("deserialization failed");
 
         assert_eq!(secret_from_string, secret_object);
     }
@@ -344,9 +356,15 @@ mod tests {
         }
         let secret_string = chars.into_iter().collect();
 
-        assert!(Secret::from_signed_base64_string(secret_string, false)
+        let kbc_client = KbcClient::new(&KbcConfig::OfflineFs {}, "")
             .await
-            .is_err());
+            .expect("failed to create kbc client");
+        let key_resolver = KeyResolver::new(kbc_client, None);
+        assert!(
+            Secret::from_signed_base64_string(secret_string, false, &key_resolver)
+                .await
+                .is_err()
+        );
     }
 
     // Negative test to check a signature with the wrong key.
@@ -379,9 +397,15 @@ mod tests {
             .to_signed_base64_string(jwk2, kid)
             .expect("serialization failed");
 
-        assert!(Secret::from_signed_base64_string(secret_string, false)
+        let kbc_client = KbcClient::new(&KbcConfig::OfflineFs {}, "")
             .await
-            .is_err());
+            .expect("failed to create kbc client");
+        let key_resolver = KeyResolver::new(kbc_client, None);
+        assert!(
+            Secret::from_signed_base64_string(secret_string, false, &key_resolver)
+                .await
+                .is_err()
+        );
     }
 
     #[rstest]
