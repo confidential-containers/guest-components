@@ -17,7 +17,7 @@ use crate::client::{
         AA_AAEL_URL, AA_ADDITIONAL_EVIDENCE_URL, AA_EVIDENCE_URL, AA_ROOT, AA_TOKEN_URL, AAClient,
         AaelEvent, is_reserved_aael_domain,
     },
-    cdh::{CDH_RESOURCE_URL, CDH_ROOT, CDHClient},
+    cdh::{CDH_KBS_PLUGIN_URL, CDH_RESOURCE_URL, CDH_ROOT, CDHClient},
 };
 use crate::utils::{decode_runtime_data, split_nth_slash};
 
@@ -282,6 +282,32 @@ impl Router {
                                     return self.internal_error(e.to_string());
                                 }
                             },
+                            CDH_KBS_PLUGIN_URL => {
+                                let Some((plugin, resource_path)) =
+                                    split_nth_slash(resource_path, 2)
+                                else {
+                                    return self.bad_request();
+                                };
+
+                                let plugin = plugin.trim_start_matches('/');
+                                if plugin.is_empty() {
+                                    return self.bad_request();
+                                }
+
+                                info!("Get resource via plugin {plugin}");
+                                match client
+                                    .get_plugin_resource(plugin, resource_path, req.uri().query())
+                                    .await
+                                {
+                                    std::result::Result::Ok(results) => {
+                                        return self.octet_stream_response(results);
+                                    }
+                                    Err(e) => {
+                                        error!("Failed to get plugin resource: {e:#}");
+                                        return self.internal_error(e.to_string());
+                                    }
+                                }
+                            }
                             _ => {
                                 return self.not_found();
                             }
@@ -499,6 +525,9 @@ mod tests {
     #[case("/cdh/resource/default/key/test")]
     #[case("/cdh/resource")]
     #[case("/cdh/unknown/foo/bar")]
+    #[case("/cdh/kbs-plugin/pkcs11/default/key/test")]
+    #[case("/cdh/kbs-plugin/pkcs11/default/key/test?param1=value1&param2=value2")]
+    #[case("/cdh/kbs-plugin/pkcs11")]
     #[tokio::test]
     async fn cdh_endpoint_without_client_returns_404(#[case] uri: &str) {
         let router = router_no_clients();

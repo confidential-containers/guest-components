@@ -15,6 +15,8 @@ pub const CDH_ROOT: &str = "/cdh";
 /// URL for querying CDH get resource API
 pub const CDH_RESOURCE_URL: &str = "/resource";
 
+pub const CDH_KBS_PLUGIN_URL: &str = "/kbs-plugin";
+
 const KBS_PREFIX: &str = "kbs://";
 
 pub struct CDHClient {
@@ -30,7 +32,24 @@ impl CDHClient {
 
     pub async fn get_resource(&self, resource_path: &str) -> Result<Vec<u8>> {
         let resource_path = format!("{KBS_PREFIX}{resource_path}");
+        self.fetch_resource(resource_path).await
+    }
 
+    pub async fn get_plugin_resource(
+        &self,
+        plugin: &str,
+        resource_path: &str,
+        query: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let mut resource_path = format!("kbs+{plugin}://{resource_path}");
+        if let Some(query) = query {
+            resource_path = format!("{resource_path}?{query}");
+        }
+
+        self.fetch_resource(resource_path).await
+    }
+
+    async fn fetch_resource(&self, resource_path: String) -> Result<Vec<u8>> {
         let res = self
             .client
             .call_with_retry(|client| {

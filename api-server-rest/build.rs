@@ -110,6 +110,23 @@ fn _aael() {}
 )]
 fn _resource() {}
 
+#[utoipa::path(
+    get,
+    path = "/cdh/kbs-plugin/{plugin}/{repository}/{type}/{tag}",
+    description = "Fetch a resource via an explicit KBS plugin (e.g. `pkcs11`).  A query string in the request is forwarded to the plugin.",
+    responses(
+        (status = 200, description = "success response",
+                content_type = "application/octet-stream",
+                body = String,
+                example = json!({"123456":"value"})),
+        (status = 400, description = "bad request for missing plugin or resource path"),
+        (status = 403, description = "forbid external access"),
+        (status = 404, description = "resource not found"),
+        (status = 405, description = "only Get method allowed")
+    )
+)]
+fn _kbs_plugin() {}
+
 #[derive(ToSchema)]
 pub struct VersionInfo {
     /// Version string
@@ -151,7 +168,7 @@ fn generate_openapi_document() -> std::io::Result<()> {
         (url = "http://127.0.0.1:8006", description = "CoCo RESTful API")
      ),
 
-    paths(_token, _evidence, _additional_evidence, _aael, _resource, _version)
+    paths(_token, _evidence, _additional_evidence, _aael, _resource, _kbs_plugin, _version)
  )]
     struct ApiDoc;
     let mut file = File::create("openapi/api.json")?;

@@ -10,6 +10,10 @@ API Server listening on http://127.0.0.1:8006
 $ curl http://127.0.0.1:8006/cdh/resource/default/key/1
 12345678901234567890123456xxxx
 
+# Plugins can be accessed via this endpoint, which also preserves the query string.
+$ curl "http://127.0.0.1:8006/cdh/kbs-plugin/pkcs11/default/key/1?slot=0&pin-source=file"
+12345678901234567890123456xxxx
+
 $ curl http://127.0.0.1:8006/aa/evidence\?runtime_data\=xxxx
 {"svn":"1","report_data":"eHh4eA=="}
 
