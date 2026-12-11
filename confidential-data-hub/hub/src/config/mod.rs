@@ -260,6 +260,7 @@ sigstore_config_uri = "kbs:///default/sigstore-config/test"
 image_security_policy_uri = "kbs:///default/security-policy/test"
 authenticated_registry_credentials_uri = "kbs:///default/credential/test"
 extra_root_certificates = ["cert1", "cert2"]
+enable_embedded_image_cache = true
 
 [image.registry_config]
 unqualified-search-registries = ["docker.io", "example1.com"]
@@ -313,6 +314,7 @@ https_proxy = "http://127.0.0.1:8080"
                     no_proxy: None,
                 }),
                 extra_root_certificates: vec!["cert1".into(), "cert2".into()],
+                enable_embedded_image_cache: true,
                 ..Default::default()
             },
             socket: "unix:///run/confidential-containers/cdh.sock".to_string(),
