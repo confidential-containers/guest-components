@@ -416,6 +416,17 @@ impl ImageClient {
 
         let id = image_manifest.config.digest.clone();
 
+        if let Some(signature_validator) = &self.signature_validator {
+            signature_validator
+                .check_image_signature(
+                    image_url,
+                    &image_digest,
+                    manifest_list_digest.as_deref(),
+                    client.auth,
+                )
+                .await?;
+        }
+
         // If image has already been populated, just create the bundle.
         {
             let m = self.meta_store.read().await;
@@ -427,17 +438,6 @@ impl ImageClient {
                     manifest_digest: image_digest.clone(),
                 });
             }
-        }
-
-        if let Some(signature_validator) = &self.signature_validator {
-            signature_validator
-                .check_image_signature(
-                    image_url,
-                    &image_digest,
-                    manifest_list_digest.as_deref(),
-                    client.auth,
-                )
-                .await?;
         }
 
         let (mut image_data, unique_layers, unique_diff_ids) = create_image_meta(
@@ -660,6 +660,70 @@ mod tests {
 
         // Assert that image is pulled only once.
         assert_eq!(image_client.meta_store.read().await.image_db.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_cached_image_is_rejected_by_new_policy() {
+        use crate::builder::ClientBuilder;
+        use nix::mount::umount;
+
+        const REPOSITORY: &str = "mcr.microsoft.com/hello-world";
+        let work_dir = tempfile::tempdir().unwrap();
+        let mut allowing_client = ClientBuilder::default()
+            .work_dir(work_dir.path().to_path_buf())
+            .image_security_policy(
+                r#"{"default":[{"type":"insecureAcceptAnything"}],"transports":{}}"#.into(),
+            )
+            .build()
+            .await
+            .unwrap();
+        let allowed_bundle = tempfile::tempdir().unwrap();
+        let image = allowing_client
+            .pull_image(
+                &format!("{REPOSITORY}:latest"),
+                allowed_bundle.path(),
+                &None,
+                &None,
+            )
+            .await
+            .unwrap();
+
+        // clear the bundle for each test case
+        umount(allowed_bundle.path().join(BUNDLE_ROOTFS).as_path()).unwrap();
+        drop(allowing_client);
+
+        let mut denying_client = ClientBuilder::default()
+            .work_dir(work_dir.path().to_path_buf())
+            .image_security_policy(r#"{"default":[{"type":"reject"}],"transports":{}}"#.into())
+            .build()
+            .await
+            .unwrap();
+        assert!(
+            denying_client
+                .meta_store
+                .read()
+                .await
+                .image_db
+                .contains_key(&image.config_digest)
+        );
+
+        let denied_bundle = tempfile::tempdir().unwrap();
+        let pinned_reference = format!("{REPOSITORY}@{}", image.manifest_digest);
+        let result = denying_client
+            .pull_image(&pinned_reference, denied_bundle.path(), &None, &None)
+            .await;
+        if result.is_ok() {
+            umount(denied_bundle.path().join(BUNDLE_ROOTFS).as_path()).unwrap();
+        }
+        assert!(
+            matches!(
+                &result,
+                Err(PullImageError::AllTasksTried { tried_list, .. })
+                    if tried_list.contains("Policy `reject` rejects image")
+            ),
+            "expected rejection by policy, got {result:?}"
+        );
+        assert!(fs::read_dir(denied_bundle.path()).unwrap().next().is_none());
     }
 
     #[tokio::test]
