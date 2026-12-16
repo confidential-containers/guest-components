@@ -41,6 +41,20 @@ Keyprovider endpoint for encrypting images
 
 ## Build
 
+### Prerequisites
+
+- **Rust toolchain**: the minimum supported Rust version (MSRV) is the
+  `rust-version` set in the workspace [`Cargo.toml`](Cargo.toml). The exact
+  toolchain used for local builds and by default in CI is pinned in
+  [`rust-toolchain.toml`](rust-toolchain.toml); when building with
+  [rustup](https://rustup.rs), that toolchain is selected and installed
+  automatically from within this repository. Those two files are the source of
+  truth for the versions.
+- **OpenSSL**: the system OpenSSL development files and `pkg-config` are
+  required (e.g. `libssl-dev` and `pkg-config` on Debian/Ubuntu).
+
+### Building
+
 A `Makefile` is provided to quickly build Attestation Agent/Api Server Rest/Confidential Data Hub for a given platform.
 
 ```shell
