@@ -247,6 +247,10 @@ async fn convert_whiteout(
 /// | regular file / fifo / char / block | us      | astral + us | astral + us |
 ///
 /// See issue https://github.com/astral-sh/tokio-tar/issues/81
+#[allow(
+    deprecated,
+    reason = "std::fs path timestamp setters require Rust 1.99"
+)]
 pub async fn unpack<R: AsyncRead + Unpin>(input: R, layer_dir: &Path) -> UnpackResult<()> {
     if layer_dir.exists() {
         warn!("layer_dir {layer_dir:?} already exists, will delete and rewrite the layer",);
@@ -579,6 +583,10 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(any(target_arch = "s390x", target_arch = "powerpc64"), ignore)]
+    #[allow(
+        deprecated,
+        reason = "std::fs path timestamp setters require Rust 1.99"
+    )]
     async fn test_unpack() {
         let mut ar = Builder::new(Vec::new());
         let tempdir = tempfile::tempdir().unwrap();
@@ -722,6 +730,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(
+        deprecated,
+        reason = "std::fs path timestamp setters require Rust 1.99"
+    )]
     async fn test_unpack_layer_root_mtime() {
         let root_mtime = filetime::FileTime::from_unix_time(42_000, 0);
         let mut ar = Builder::new(Vec::new());
