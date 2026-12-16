@@ -8,16 +8,12 @@
 
 pub mod error;
 
-use super::SecureMount;
-use crate::{
-    secret,
-    storage::drivers::zfs::{export_zpool, ZfsParameters},
-};
+use super::{KeyRequest, ResolvedKeys, SecureMount};
+use crate::storage::drivers::zfs::{export_zpool, ZfsParameters};
 
 use async_trait::async_trait;
 use crypto::rand::random_bytes;
 use error::{BlockDeviceError, Result};
-use kms::{Annotations, ProviderSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use strum::Display;
@@ -27,8 +23,6 @@ use tokio::{
 };
 use tracing::{debug, info};
 use zeroize::Zeroizing;
-
-use resource_uri::ResourceUri;
 
 #[derive(Serialize, Deserialize, Display, Debug, PartialEq, Eq)]
 #[serde(tag = "encryptionType")]
@@ -40,37 +34,6 @@ pub enum BlockDeviceEncryptType {
     #[strum(serialize = "zfs")]
     #[serde(rename = "zfs")]
     Zfs(ZfsParameters),
-}
-
-async fn get_plaintext_key(key_uri: &str) -> Result<Zeroizing<Vec<u8>>> {
-    let key = if key_uri.starts_with("sealed.") {
-        debug!("get key with sealed secret");
-        secret::unseal_secret(key_uri.as_bytes())
-            .await
-            .map_err(|source| BlockDeviceError::GetKeyFailed {
-                source: source.into(),
-            })?
-    } else if ResourceUri::try_from(key_uri).is_ok() {
-        debug!("get key from kbs");
-        kms::new_getter("kbs", ProviderSettings::default())
-            .await
-            .map_err(|source| BlockDeviceError::GetKeyFailed {
-                source: source.into(),
-            })?
-            .get_secret(key_uri, &Annotations::default())
-            .await
-            .map_err(|source| BlockDeviceError::GetKeyFailed {
-                source: source.into(),
-            })?
-    } else if key_uri.starts_with("file://") {
-        debug!("get key from local path");
-        let path = key_uri.trim_start_matches("file://");
-        tokio::fs::read(path).await?
-    } else {
-        return Err(BlockDeviceError::IllegalKeyScheme);
-    };
-
-    Ok(Zeroizing::new(key))
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -146,6 +109,7 @@ impl BlockDevice {
     async fn real_mount(
         &mut self,
         options: &HashMap<String, String>,
+        keys: &ResolvedKeys,
         _flags: &[String],
         mount_point: &str,
     ) -> Result<()> {
@@ -165,9 +129,9 @@ impl BlockDevice {
             }
         };
 
-        // 2. get key if the parameter is set
-        let key = match &parameters.key {
-            Some(key) => get_plaintext_key(key).await?,
+        // 2. use the key resolved by the top layer, or generate a random one
+        let key = match keys.get("key") {
+            Some(key) => Zeroizing::new(key.to_vec()),
             None => {
                 debug!("generate a random key. All data on the device will be overwritten.");
                 Zeroizing::new(random_bytes::<4096>())
@@ -237,6 +201,17 @@ impl BlockDevice {
 
 #[async_trait]
 impl SecureMount for BlockDevice {
+    /// Declare the device key, if any. When `key` is unset the device uses a
+    /// random key generated at mount time, so no key is requested.
+    fn key_requests(&self, options: &HashMap<String, String>) -> super::Result<Vec<KeyRequest>> {
+        let parameters = serde_json::to_string(options)?;
+        let parameters: BlockDeviceParameters = serde_json::from_str(&parameters)?;
+        Ok(match parameters.key {
+            Some(uri) => vec![KeyRequest { slot: "key", uri }],
+            None => vec![],
+        })
+    }
+
     /// Mount the block device to the given `mount_point``.
     ///
     /// If `options.encrypt_type` is set to `LUKS2`, the device will be formated as a LUKS-encrypted device.
@@ -246,10 +221,11 @@ impl SecureMount for BlockDevice {
     async fn mount(
         &mut self,
         options: &HashMap<String, String>,
+        keys: &ResolvedKeys,
         flags: &[String],
         mount_point: &str,
     ) -> super::Result<()> {
-        self.real_mount(options, flags, mount_point)
+        self.real_mount(options, keys, flags, mount_point)
             .await
             .map_err(|e| e.into())
     }
@@ -296,6 +272,9 @@ mod tests {
     };
 
     use super::*;
+    use crate::config::KbcConfig;
+    use crate::key_resolver::kbc::KbcClient;
+    use crate::key_resolver::KeyResolver;
 
     const EXT4_INTEGRITY_MKFS_OPTS: &str = "-O ^has_journal -m 0 -i 163840 -I 128";
 
@@ -417,6 +396,22 @@ mod tests {
         Ok(())
     }
 
+    impl BlockDevice {
+        async fn mount_with_resolver(
+            &mut self,
+            options: &HashMap<String, String>,
+            key_resolver: &crate::key_resolver::KeyResolver,
+            flags: &[String],
+            mount_point: &str,
+        ) -> Result<()> {
+            let requests = self.key_requests(options).unwrap();
+            let keys = crate::storage::volume_type::resolve_keys(&requests, key_resolver, false)
+                .await
+                .unwrap();
+            self.real_mount(options, &keys, flags, mount_point).await
+        }
+    }
+
     #[test]
     fn test_parse_device_id() {
         assert_eq!(parse_device_id("8:0").unwrap(), (8, 0));
@@ -452,6 +447,8 @@ mod tests {
             .as_file_mut()
             .write_all(&vec![0; 512 * 1024 * 1024])
             .unwrap();
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let device_path = temp_device_file.path().to_string_lossy().to_string();
 
@@ -469,7 +466,7 @@ mod tests {
         ]);
 
         let tempdir = tempfile::TempDir::new().unwrap();
-        bd.real_mount(&options, &[], tempdir.path().to_str().unwrap())
+        bd.mount_with_resolver(&options, &resolver, &[], tempdir.path().to_str().unwrap())
             .await
             .unwrap();
 
@@ -495,6 +492,8 @@ mod tests {
             .as_file_mut()
             .write_all(&vec![0; 512 * 1024 * 1024])
             .unwrap();
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let device_path = temp_device_file.path().to_string_lossy().to_string();
 
@@ -516,7 +515,7 @@ mod tests {
         ]);
 
         let tempdir = tempfile::TempDir::new().unwrap();
-        bd.real_mount(&options, &[], tempdir.path().to_str().unwrap())
+        bd.mount_with_resolver(&options, &resolver, &[], tempdir.path().to_str().unwrap())
             .await
             .unwrap();
 
@@ -536,6 +535,8 @@ mod tests {
         let _header_guard = remove_luks_header_on_drop(&device_path);
         let mapper_name = format!("luks2-loop-integrity-test-{}", std::process::id());
         let _mapper_guard = CloseDeviceOnDrop(mapper_name.clone());
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
 
         let options = HashMap::from([
@@ -555,7 +556,7 @@ mod tests {
 
         let tempdir = TempDir::new().unwrap();
         let result = bd
-            .real_mount(&options, &[], tempdir.path().to_str().unwrap())
+            .mount_with_resolver(&options, &resolver, &[], tempdir.path().to_str().unwrap())
             .await;
         if result.is_err() {
             close_luks_device(&mapper_name);
@@ -579,6 +580,8 @@ mod tests {
         let _header_guard = remove_luks_header_on_drop(&device_path);
         let mapper_name = format!("luks2-loop-stress-test-{}", std::process::id());
         let _mapper_guard = CloseDeviceOnDrop(mapper_name.clone());
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
 
         let options = HashMap::from([
@@ -598,7 +601,7 @@ mod tests {
 
         let tempdir = TempDir::new().unwrap();
         let result = bd
-            .real_mount(&options, &[], tempdir.path().to_str().unwrap())
+            .mount_with_resolver(&options, &resolver, &[], tempdir.path().to_str().unwrap())
             .await;
         if result.is_err() {
             close_luks_device(&mapper_name);
@@ -625,6 +628,8 @@ mod tests {
             std::process::id()
         );
         let _mapper_guard = CloseDeviceOnDrop(mapper_name.clone());
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
 
         let options = HashMap::from([
@@ -644,7 +649,7 @@ mod tests {
 
         let tempdir = TempDir::new().unwrap();
         let result = bd
-            .real_mount(&options, &[], tempdir.path().to_str().unwrap())
+            .mount_with_resolver(&options, &resolver, &[], tempdir.path().to_str().unwrap())
             .await;
         if result.is_err() {
             close_luks_device(&mapper_name);
@@ -680,6 +685,8 @@ mod tests {
             .as_file_mut()
             .write_all(&vec![0; 20 * 1024 * 1024])
             .unwrap();
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let device_path = temp_device_file.path().to_string_lossy().to_string();
         let options = HashMap::from([
@@ -694,7 +701,7 @@ mod tests {
             ),
         ]);
 
-        bd.real_mount(&options, &[], &target_device_name)
+        bd.mount_with_resolver(&options, &resolver, &[], &target_device_name)
             .await
             .unwrap();
 
@@ -736,6 +743,8 @@ mod tests {
             .encrypt_device(&device_path, None, passphrase)
             .unwrap();
 
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let options = HashMap::from([
             ("sourceType".to_string(), "encrypted".to_string()),
@@ -749,7 +758,7 @@ mod tests {
             ),
         ]);
 
-        bd.real_mount(&options, &[], &target_device_name)
+        bd.mount_with_resolver(&options, &resolver, &[], &target_device_name)
             .await
             .unwrap();
 
@@ -780,6 +789,8 @@ mod tests {
             .as_file_mut()
             .write_all(&vec![0; 20 * 1024 * 1024])
             .unwrap();
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let device_path = temp_device_file.path().to_string_lossy().to_string();
         let options = HashMap::from([
@@ -790,7 +801,7 @@ mod tests {
             ("dataIntegrity".to_string(), "false".to_string()),
         ]);
 
-        bd.real_mount(&options, &[], &target_device_name)
+        bd.mount_with_resolver(&options, &resolver, &[], &target_device_name)
             .await
             .unwrap();
 
@@ -812,6 +823,8 @@ mod tests {
         let pool_name = "pool1";
         let dataset_name = "dataset1";
 
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let temp_device = TempFileLoopDevice::new(200 * 1024 * 1024).unwrap();
         let device_path = temp_device.dev_path();
@@ -829,7 +842,7 @@ mod tests {
 
         let mount_point = TempDir::new().unwrap();
         let mount_point_path = mount_point.path().to_str().unwrap();
-        bd.real_mount(&options, &[], mount_point_path)
+        bd.mount_with_resolver(&options, &resolver, &[], mount_point_path)
             .await
             .unwrap();
         // Try to write a file in the directory
@@ -839,6 +852,8 @@ mod tests {
 
         bd.umount().await.unwrap();
 
+        let kbc = KbcClient::new(&KbcConfig::OfflineFs {}, "").await.unwrap();
+        let resolver = KeyResolver::new(kbc, None);
         let mut bd = BlockDevice::default();
         let options = HashMap::from([
             ("sourceType".to_string(), "encrypted".to_string()),
@@ -852,7 +867,7 @@ mod tests {
             ("pool".to_string(), pool_name.to_string()),
             ("dataset".to_string(), dataset_name.to_string()),
         ]);
-        bd.real_mount(&options, &[], mount_point_path)
+        bd.mount_with_resolver(&options, &resolver, &[], mount_point_path)
             .await
             .unwrap();
         assert!(mount_point.path().join("test-file").exists());
