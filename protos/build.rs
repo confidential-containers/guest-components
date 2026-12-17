@@ -8,7 +8,10 @@ fn main() {
     {
         ttrpc_codegen::Codegen::new()
             .out_dir("./src/ttrpc/aa")
-            .inputs(["./protos/attestation-agent/attestation-agent.proto"])
+            .inputs([
+                "./protos/attestation-agent/attestation-agent.proto",
+                "./protos/attestation-agent/attestation-token.proto",
+            ])
             .include("./protos/attestation-agent")
             .rust_protobuf()
             .customize(ttrpc_codegen::Customize {

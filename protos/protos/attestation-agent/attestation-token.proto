@@ -1,0 +1,35 @@
+//
+// Copyright (c) 2026 The Confidential Containers Authors
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// API between Attestation Agent (client) and an external attestation token
+// provider (server) listening inside the TEE.
+//
+// Compatibility: fields may only be added. Incompatible changes require a
+// new package version.
+//
+// Errors are returned as ttrpc status codes:
+// - NOT_FOUND:          the token type does not exist
+// - PERMISSION_DENIED:  failed to get the attestation token or attestation failed
+// - UNAVAILABLE:        the attestation token provider's backend is temporarily unreachable
+// - INVALID_ARGUMENT:   the options is malformed or not supported
+// Any other code is treated as an internal provider error.
+
+syntax = "proto3";
+
+package attestation_token.v1;
+
+message GetAttestationTokenRequest {
+    string TokenType = 1;
+    map<string, string> options = 2;
+}
+
+message GetAttestationTokenResponse {
+    bytes Token = 1;
+}
+
+service AttestationTokenService {
+    rpc GetAttestationToken(GetAttestationTokenRequest) returns (GetAttestationTokenResponse) {};
+}
