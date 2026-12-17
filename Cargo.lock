@@ -414,7 +414,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_with",
- "sev",
+ "sev 9.0.0",
  "strum 0.28.0",
  "tempfile",
  "thiserror 2.0.21",
@@ -802,7 +802,7 @@ dependencies = [
  "serde",
  "serde-big-array",
  "serde_json",
- "sev",
+ "sev 7.1.0",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tss-esapi",
@@ -818,7 +818,7 @@ dependencies = [
  "az-cvm-vtpm",
  "clap",
  "serde",
- "sev",
+ "sev 7.1.0",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -5331,7 +5331,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "343d3bd7056eda839b03204e68deff7d1b13aba7af2b2fd16890697274262ee7"
 dependencies = [
  "heck",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "petgraph",
@@ -5352,7 +5352,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -6519,8 +6519,28 @@ dependencies = [
  "iocuddle 0.1.1",
  "lazy_static",
  "libc",
+ "static_assertions",
+ "uuid",
+]
+
+[[package]]
+name = "sev"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d16d4e670d6cc97c9c5c3a7c7c33595a0dd1f1ef4a5b7bd71f04244d4f2a8fb"
+dependencies = [
+ "base64 0.22.1",
+ "bitfield 0.19.4",
+ "bitflags 2.13.1",
+ "byteorder",
+ "dirs 6.0.0",
+ "hex",
+ "iocuddle 0.1.1",
+ "lazy_static",
+ "libc",
  "serde",
  "serde-big-array",
+ "serde_bytes",
  "static_assertions",
  "uuid",
 ]
