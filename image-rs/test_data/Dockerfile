@@ -1,3 +1,3 @@
-FROM amd64/busybox@sha256:74f051e325bb26f6a8781ee08fa97a5950aae8af6b9b809ed79eea2749c22f3c
+FROM amd64/busybox@sha256:6b696187ef5fcc74cbf208c43ee10c943a988080345f830a3fba53e65a0de0d3
 
 CMD ["sh"]
