@@ -27,6 +27,7 @@ crypto = { path = "../deps/crypto", optional = true }
 base64.workspace = true
 clap = { workspace = true, features = ["derive"], optional = true }
 config.workspace = true
+const-str = { workspace = true, optional = true }
 const_format.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
@@ -117,6 +118,6 @@ nvidia-dpu-attester = [
 openssl-vendored = ["crypto/openssl-vendored"]
 
 # Binary RPC type
-bin = ["clap", "shadow-rs", "tracing-subscriber", "tokio/rt-multi-thread"]
+bin = ["clap", "const-str", "shadow-rs", "tracing-subscriber", "tokio/rt-multi-thread"]
 grpc = ["tokio/signal", "tonic", "protos/grpc"]
 ttrpc = ["dep:ttrpc", "tokio/signal", "protos/ttrpc"]
