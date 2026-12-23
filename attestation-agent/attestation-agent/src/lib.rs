@@ -105,6 +105,31 @@ pub struct AttestationAgent {
 }
 
 impl AttestationAgent {
+    /// Initialize AA and verify the optional initdata file before serving requests.
+    pub async fn init_with_initdata(&mut self, path: Option<&str>) -> Result<()> {
+        let Some(path) = path else {
+            return self.init().await.context("init AA");
+        };
+        let toml = std::fs::read_to_string(path).context("read initdata toml file")?;
+        let (initdata, digest) = initdata::Initdata::parse_and_get_digest(&toml)?;
+        // Recover the eventlog before measuring an unbound digest.
+        self.init().await.context("init AA")?;
+        match self
+            .bind_init_data(&digest)
+            .await
+            .context("Failed to bind initdata to the platform")?
+        {
+            InitDataResult::Ok => info!("Check initdata passed."),
+            InitDataResult::Unsupported => info!("Platform does not support initdata checking."),
+            InitDataResult::NotBound => self
+                .measure_init_data(initdata.algorithm, &digest)
+                .await
+                .context("Failed to measure initdata")?,
+        }
+        self.set_initdata_toml(toml);
+        Ok(())
+    }
+
     pub async fn init(&mut self) -> Result<()> {
         if self.primary_attester.supports_runtime_measurement() {
             let eventlog = EventLog::new(self.primary_attester.clone()).await?;
