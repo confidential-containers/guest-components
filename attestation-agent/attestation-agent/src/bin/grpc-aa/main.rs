@@ -49,7 +49,8 @@ struct Cli {
     #[arg(short, long)]
     config_file: Option<String>,
 
-    /// Path to the Initdata TOML file to be verified by AA. If initdata check failed, AA will failed to launch.
+    /// Verify this initdata TOML file before starting AA. A zero-byte file requires
+    /// an all-zero initdata register. Failure to verify prevents startup.
     ///
     /// Example:
     /// `--initdata-toml /path/to/initdata.toml`
