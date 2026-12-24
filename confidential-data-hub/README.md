@@ -3,6 +3,10 @@
 Confidential Data Hub (`CDH`) is a service running inside the guest to provide resource related
 APIs.
 
+# Architecture
+
+![](./docs/Architecture.svg)
+
 ### APIs
 
 The APIs are defined in the [proto file](../protos/protos/confidential-data-hub).
