@@ -201,6 +201,40 @@
         }
       }
     },
+    "/cdh/kbs-plugin/{plugin}/{repository}/{type}/{tag}": {
+      "get": {
+        "tags": [],
+        "description": "Fetch a resource via an explicit KBS plugin (e.g. `pkcs11`).  A query string in the request is forwarded to the plugin.",
+        "operationId": "_kbs_plugin",
+        "responses": {
+          "200": {
+            "description": "success response",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": {
+                  "123456": "value"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request for missing plugin or resource path"
+          },
+          "403": {
+            "description": "forbid external access"
+          },
+          "404": {
+            "description": "resource not found"
+          },
+          "405": {
+            "description": "only Get method allowed"
+          }
+        }
+      }
+    },
     "/cdh/resource/{repository}/{type}/{tag}": {
       "get": {
         "tags": [],
