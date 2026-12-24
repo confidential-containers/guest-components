@@ -1,0 +1,54 @@
+//
+// Copyright (c) 2026 The Confidential Containers Authors
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// Guest API for external KMS and vault providers. The provider loads its
+// configuration and credentials locally.
+//
+// Compatibility: fields may only be added. Incompatible changes require a
+// new package version.
+//
+// annotations_json carries a provider-specific JSON object for this operation.
+// An empty string means {}.
+//
+// Errors are returned as ttrpc status codes:
+// - NOT_FOUND:          the key or secret does not exist
+// - PERMISSION_DENIED:  attestation or authorization failed
+// - UNAVAILABLE:        the provider's backend is temporarily unreachable
+// - INVALID_ARGUMENT:   a request parameter is malformed or unsupported
+
+syntax = "proto3";
+
+package kms.v1;
+
+message DecryptRequest {
+    bytes ciphertext = 1;
+    string key_id = 2;
+    // Encryption parameters such as an IV or an AWS encryption context.
+    string annotations_json = 3;
+    reserved 4;
+    reserved "provider_settings_json";
+}
+
+message DecryptResponse {
+    bytes plaintext = 1;
+}
+
+message GetSecretRequest {
+    string name = 1;
+    // Secret selection parameters such as version_id or version_stage.
+    string annotations_json = 2;
+    reserved 3;
+    reserved "provider_settings_json";
+}
+
+message GetSecretResponse {
+    bytes content = 1;
+}
+
+service KmsService {
+    rpc Decrypt(DecryptRequest) returns (DecryptResponse) {};
+    rpc GetSecret(GetSecretRequest) returns (GetSecretResponse) {};
+}

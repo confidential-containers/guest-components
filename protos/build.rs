@@ -28,6 +28,7 @@ fn main() {
                 "./protos/confidential-data-hub/api.proto",
                 "./protos/confidential-data-hub/keyprovider.proto",
                 "./protos/confidential-data-hub/kbc.proto",
+                "./protos/confidential-data-hub/kms.proto",
             ])
             .include("./protos/confidential-data-hub")
             .rust_protobuf()
