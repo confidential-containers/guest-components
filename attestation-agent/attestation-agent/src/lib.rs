@@ -105,6 +105,49 @@ pub struct AttestationAgent {
 }
 
 impl AttestationAgent {
+    /// Initialize AA and verify the optional initdata file before serving requests.
+    pub async fn init_with_initdata(&mut self, path: Option<&str>) -> Result<()> {
+        let Some(path) = path else {
+            return self.init().await.context("init AA");
+        };
+        let toml = std::fs::read_to_string(path).context("read initdata toml file")?;
+        if toml.is_empty() {
+            // Binding extends PCR 8 on TPM platforms, so only read it here.
+            match self.primary_tee {
+                Tee::Tpm | Tee::AzSnpVtpm | Tee::AzTdxVtpm => {
+                    if self.primary_attester.get_runtime_measurement(8).await? != [0; 32] {
+                        bail!("Empty initdata requires an all-zero PCR 8");
+                    }
+                }
+                // SNP compares HOSTDATA directly. TDX reports a zero MRCONFIGID as NotBound.
+                Tee::Snp | Tee::Tdx => match self.bind_init_data(&[]).await? {
+                    InitDataResult::Ok | InitDataResult::NotBound => {}
+                    InitDataResult::Unsupported => bail!("Cannot verify empty initdata"),
+                },
+                tee => warn!("Cannot verify empty initdata on {tee:?}"),
+            }
+            return self.init().await.context("init AA");
+        }
+
+        let (initdata, digest) = initdata::Initdata::parse_and_get_digest(&toml)?;
+        // Recover the eventlog before measuring an unbound digest.
+        self.init().await.context("init AA")?;
+        match self
+            .bind_init_data(&digest)
+            .await
+            .context("Failed to bind initdata to the platform")?
+        {
+            InitDataResult::Ok => info!("Check initdata passed."),
+            InitDataResult::Unsupported => info!("Platform does not support initdata checking."),
+            InitDataResult::NotBound => self
+                .measure_init_data(initdata.algorithm, &digest)
+                .await
+                .context("Failed to measure initdata")?,
+        }
+        self.set_initdata_toml(toml);
+        Ok(())
+    }
+
     pub async fn init(&mut self) -> Result<()> {
         if self.primary_attester.supports_runtime_measurement() {
             let eventlog = EventLog::new(self.primary_attester.clone()).await?;
