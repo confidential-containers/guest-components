@@ -80,6 +80,14 @@ impl fmt::Display for Digest {
     }
 }
 
+impl FromStr for Digest {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
+    }
+}
+
 impl TryFrom<&str> for Digest {
     type Error = ParseError;
 
@@ -210,7 +218,7 @@ mod tests {
 
         for case in expect_cases.iter() {
             assert_eq!(
-                &Digest::try_from(case.digest).unwrap(),
+                &case.digest.parse::<Digest>().unwrap(),
                 case.res.as_ref().unwrap()
             );
         }
