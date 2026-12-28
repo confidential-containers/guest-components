@@ -958,7 +958,7 @@ dependencies = [
  "bitflags 2.13.1",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -4462,16 +4462,16 @@ dependencies = [
 
 [[package]]
 name = "nv-attestation-sdk"
-version = "2.0.0"
-source = "git+https://github.com/NVIDIA/attestation-sdk?tag=2026.10.02#11b2bfeb42a1158aa08744603ecb239ccb3d2265"
+version = "2.1.0"
+source = "git+https://github.com/NVIDIA/attestation-sdk?tag=2026.11.23#da4949b4cd8e9ab95a27fced2eb08163877786a3"
 dependencies = [
  "nv-attestation-sdk-sys",
 ]
 
 [[package]]
 name = "nv-attestation-sdk-sys"
-version = "2.0.0"
-source = "git+https://github.com/NVIDIA/attestation-sdk?tag=2026.10.02#11b2bfeb42a1158aa08744603ecb239ccb3d2265"
+version = "2.1.0"
+source = "git+https://github.com/NVIDIA/attestation-sdk?tag=2026.11.23#da4949b4cd8e9ab95a27fced2eb08163877786a3"
 dependencies = [
  "bindgen",
 ]
