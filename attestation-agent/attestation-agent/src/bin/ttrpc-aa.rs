@@ -4,7 +4,7 @@
 //
 
 use anyhow::*;
-use attestation_agent::{AttestationAPIs, AttestationAgent, config::Config, initdata::Initdata};
+use attestation_agent::{AttestationAgent, config::Config, initdata::Initdata};
 use clap::Parser;
 use const_format::concatcp;
 use shadow_rs::shadow;
@@ -146,22 +146,7 @@ rpc: ttrpc
     aa.init().await.context("init AA")?;
 
     if let Some((alg, digest)) = initdata {
-        let res = aa
-            .bind_init_data(&digest)
-            .await
-            .context("Failed to bind initdata to the platform")?;
-
-        match res {
-            attester::InitDataResult::Ok => info!("Check initdata passed."),
-            attester::InitDataResult::Unsupported => {
-                info!("Platform does not support initdata checking. Jumping.")
-            }
-            attester::InitDataResult::NotBound => {
-                aa.measure_init_data(alg, &digest)
-                    .await
-                    .context("Failed to measure initdata")?;
-            }
-        }
+        aa.ensure_init_data_bound(alg, &digest).await?;
     }
 
     let att = start_ttrpc_service(aa)?;

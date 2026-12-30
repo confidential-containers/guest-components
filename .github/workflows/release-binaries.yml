@@ -84,6 +84,12 @@ jobs:
           LIBC: ${{ matrix.platform.libc }}
         run: make ./target/$RUST_TARGET/release/attestation-agent
 
+      - name: Build initdata-validator
+        env:
+          ARCH: ${{ matrix.platform.arch }}
+          LIBC: ${{ matrix.platform.libc }}
+        run: make ./target/$RUST_TARGET/release/initdata-validator
+
       - name: Publish with ORAS
         id: publish
         env:
@@ -111,10 +117,27 @@ jobs:
           digest="$(oras manifest fetch "${image}:${arch_tag}" --descriptor | jq -r .digest)"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
+          cp ../target/${RUST_TARGET}/release/initdata-validator .
+          tar cJf initdata-validator.tar.xz initdata-validator
+          image="${REGISTRY}/${IMAGE_NAME}/initdata-validator"
+          oras push "${image}:${arch_tag}" initdata-validator.tar.xz
+          docker manifest create "${image}:${tag}" --amend "${image}:${arch_tag}"
+          docker manifest annotate --arch "${OCI_ARCH}" --os linux "${image}:${tag}" "${image}:${arch_tag}"
+          docker manifest push "${image}:${tag}"
+          echo "validator-image=${image}" >> "$GITHUB_OUTPUT"
+          digest="$(oras manifest fetch "${image}:${arch_tag}" --descriptor | jq -r .digest)"
+          echo "validator-digest=${digest}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.publish.outputs.image }}
           subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.publish.outputs.validator-image }}
+          subject-digest: ${{ steps.publish.outputs.validator-digest }}
           push-to-registry: true
 
   publish-cdh-and-asr:
