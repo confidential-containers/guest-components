@@ -4,7 +4,7 @@
 //
 
 use anyhow::*;
-use attestation_agent::{AttestationAPIs, AttestationAgent, config::Config, initdata::Initdata};
+use attestation_agent::{AttestationAgent, config::Config};
 use clap::Parser;
 use const_format::concatcp;
 use shadow_rs::shadow;
@@ -57,7 +57,8 @@ struct Cli {
     #[arg(short, long)]
     config_file: Option<String>,
 
-    /// Path to the Initdata TOML file to be verified by AA. If initdata check failed, AA will failed to launch.
+    /// Verify this initdata TOML file before starting AA. A zero-byte file requires
+    /// an all-zero initdata register. Failure to verify prevents startup.
     ///
     /// Example:
     /// `--initdata-toml /path/to/initdata.toml`
@@ -130,39 +131,7 @@ rpc: ttrpc
 
     let mut aa = AttestationAgent::new(config).context("start AA")?;
 
-    let initdata = match cli.initdata_toml {
-        Some(initdata_toml_path) => {
-            info!("Initdata TOML file is given by parameter");
-            let initdata_toml =
-                std::fs::read_to_string(&initdata_toml_path).context("read initdata toml file")?;
-            let (initdata, digest) = Initdata::parse_and_get_digest(&initdata_toml)?;
-            aa.set_initdata_toml(initdata_toml);
-            Some((initdata.algorithm, digest))
-        }
-        None => None,
-    };
-
-    // Open the eventlog first, so that initdata measured into it starts from a recovered log.
-    aa.init().await.context("init AA")?;
-
-    if let Some((alg, digest)) = initdata {
-        let res = aa
-            .bind_init_data(&digest)
-            .await
-            .context("Failed to bind initdata to the platform")?;
-
-        match res {
-            attester::InitDataResult::Ok => info!("Check initdata passed."),
-            attester::InitDataResult::Unsupported => {
-                info!("Platform does not support initdata checking. Jumping.")
-            }
-            attester::InitDataResult::NotBound => {
-                aa.measure_init_data(alg, &digest)
-                    .await
-                    .context("Failed to measure initdata")?;
-            }
-        }
-    }
+    aa.init_with_initdata(cli.initdata_toml.as_deref()).await?;
 
     let att = start_ttrpc_service(aa)?;
 
