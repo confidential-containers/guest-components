@@ -20,7 +20,7 @@ use kbs_protocol::KbsClientBuilder;
 use kbs_protocol::KbsClientCapabilities;
 use kbs_protocol::ResourceUri;
 use kbs_protocol::evidence_provider::{EvidenceProvider, NativeEvidenceProvider};
-use kbs_protocol::token_provider::TestTokenProvider;
+use kbs_protocol::token_provider::ClientTokenProvider;
 
 shadow!(build);
 
@@ -157,7 +157,7 @@ async fn main() -> Result<()> {
                     .context("failed to decode Base64 attestation result")?;
                 let AttestationResult { key, token } = serde_json::from_slice(&json)
                     .context("failed to parse attestation result JSON")?;
-                let token_provider = Box::<TestTokenProvider>::default();
+                let token_provider = Box::new(ClientTokenProvider);
                 let mut client_builder =
                     KbsClientBuilder::with_token_provider(token_provider, &url)
                         .set_token(&token)
