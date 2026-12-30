@@ -27,6 +27,20 @@ pub trait TokenProvider: Send + Sync {
     async fn get_token(&self) -> crate::Result<(Token, TeeKeyPair)>;
 }
 
+/// Disables token refresh for clients that supply their own token and key pair.
+///
+/// Use with [`KbsClientBuilder::set_token`](crate::KbsClientBuilder::set_token) and
+/// [`KbsClientBuilder::set_tee_key`](crate::KbsClientBuilder::set_tee_key).
+/// If the token is missing or KBS rejects it, the request fails.
+pub struct ClientTokenProvider;
+
+#[async_trait]
+impl TokenProvider for ClientTokenProvider {
+    async fn get_token(&self) -> crate::Result<(Token, TeeKeyPair)> {
+        Err(crate::Error::UnAuthorized)
+    }
+}
+
 /// The subset of the RFC 7519 JWT claims needed to check the validity of
 /// a KBS-provisioned token. `NumericDate` claim values (`exp`, `nbf`) are
 /// integer seconds since the UNIX epoch.
@@ -90,6 +104,14 @@ mod tests {
     use super::*;
     use rstest::rstest;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn client_token_provider_refuses_refresh() {
+        assert!(matches!(
+            ClientTokenProvider.get_token().await,
+            Err(crate::Error::UnAuthorized)
+        ));
+    }
 
     /// Base64url of `{"alg":"EdDSA","typ":"JWT"}` — a syntactically valid
     /// JWS header; the payload is all `Token::new` looks at.

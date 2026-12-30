@@ -46,20 +46,22 @@
 //!
 //! ### Passport Model
 //!
-//! Passport Model allows us to use a token provisioned by KBS to finish authentication.
-//! The token certifies a tee key pair. The token and the tee keypair can be provided
-//! by a TokenProvider.
+//! In the Passport Model, the client authenticates with a token and decrypts
+//! resources with the matching TEE key pair. Use `ClientTokenProvider` when
+//! the caller supplies both and wants the request to fail if KBS rejects the token.
 //!
 //! Note: feature `passport` must be enabled.
 //!
 //! ```no_run
 //! use kbs_protocol::KbsClientBuilder;
 //! use kbs_protocol::KbsClientCapabilities;
-//! use kbs_protocol::token_provider::TestTokenProvider;
+//! use kbs_protocol::token_provider::ClientTokenProvider;
 //!
-//! async fn passport() {
-//!     let token_provider = Box::<TestTokenProvider>::default();
+//! async fn passport(token: &str, key_pem: &str) {
+//!     let token_provider = Box::new(ClientTokenProvider);
 //!     let mut client = KbsClientBuilder::with_token_provider(token_provider, "http://example.kbs.io")
+//!         .set_token(token)
+//!         .set_tee_key(key_pem)
 //!         .build()
 //!         .unwrap();
 //!
@@ -67,8 +69,8 @@
 //! }
 //! ```
 //!
-//! Note: everytime the token is found expired, the client will call the
-//! `token_provider` to retrieve a new token.
+//! For automatic refresh, use a `TokenProvider` that can obtain a new token
+//! and key pair when KBS returns HTTP 401.
 
 #[cfg(feature = "pqc-experimental")]
 pub mod akp;
