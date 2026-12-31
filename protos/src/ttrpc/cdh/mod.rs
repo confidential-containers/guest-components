@@ -9,4 +9,6 @@ pub mod kbc;
 pub mod kbc_ttrpc;
 pub mod keyprovider;
 pub mod keyprovider_ttrpc;
+pub mod kms;
+pub mod kms_ttrpc;
 pub mod sync;
