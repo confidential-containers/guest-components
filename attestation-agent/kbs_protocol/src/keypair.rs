@@ -205,6 +205,13 @@ impl TeeKeyPair {
             });
         }
 
+        #[cfg(feature = "pqc-experimental")]
+        if let Ok(keypair) = AkpKeyPair::from_pkcs8_pem(pem) {
+            return Ok(Self {
+                key: TeeKey::Akp(Box::new(keypair)),
+            });
+        }
+
         let keypair = EcKeyPair::from_pkcs8_pem(pem)
             .context("private key is not RSA (PKCS#1) nor EC P256/P521 (PKCS#8)")?;
         Ok(Self {
@@ -218,7 +225,7 @@ impl TeeKeyPair {
             TeeKey::Rsa(keypair) => keypair.to_pkcs1_pem(),
             TeeKey::Ec(keypair) => keypair.to_pkcs8_pem(),
             #[cfg(feature = "pqc-experimental")]
-            TeeKey::Akp(_) => bail!("PEM serialization is not supported for AKP keys"),
+            TeeKey::Akp(keypair) => keypair.to_pkcs8_pem(),
         }
     }
 
@@ -316,14 +323,35 @@ mod pqc_tests {
         assert_eq!(public_key.len(), 1579);
     }
 
+    /// The Attestation Agent hands the TEE key to the Confidential Data Hub as
+    /// PEM, so an AKP key must survive that trip.
     #[test]
-    fn to_pem_errors_for_akp() {
+    fn akp_pem_roundtrip() {
         let keypair = TeeKeyPair::new_with_algorithm(TeeKeyAlgorithm::MlKem768A192Kw)
             .expect("new AKP keypair");
-        let err = keypair
-            .to_pem()
-            .expect_err("AKP has no PEM format in phase 1");
-        assert!(err.to_string().contains("AKP"));
+        let pem = keypair.to_pem().expect("to PEM");
+
+        let restored = TeeKeyPair::from_pem(&pem).expect("from PEM");
+        let (TeeKey::Akp(old), TeeKey::Akp(new)) = (&keypair.key, &restored.key) else {
+            panic!("expected AKP variant");
+        };
+        assert_eq!(old.public_key_bytes(), new.public_key_bytes());
+        assert_eq!(*pem, *restored.to_pem().expect("to PEM again"));
+    }
+
+    /// EC keys are PKCS#8 PEM too, so the AKP attempt must not take them.
+    #[test]
+    fn ec_pem_is_still_ec() {
+        for algo in [
+            TeeKeyAlgorithm::EcdhEsA256KwP256,
+            TeeKeyAlgorithm::EcdhEsA256KwP521,
+        ] {
+            let pem = TeeKeyPair::new_with_algorithm(algo)
+                .and_then(|k| k.to_pem())
+                .expect("EC PEM");
+            let restored = TeeKeyPair::from_pem(&pem).expect("from PEM");
+            assert!(matches!(restored.key, TeeKey::Ec(_)));
+        }
     }
 
     /// Build a `ProtectedHeader` + wrapped CEK as the server would emit

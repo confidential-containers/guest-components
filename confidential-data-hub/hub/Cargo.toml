@@ -101,6 +101,9 @@ aws = ["kms/aws"]
 # support coco-KBS to provide confidential resources
 kbs = ["kms/kbs"]
 
+# accept an ML-KEM TEE key from the attestation-agent. Experimental.
+pqc-experimental = ["kms/pqc-experimental"]
+
 # Binary RPC type
 bin = ["clap", "shadow-rs", "tracing-subscriber"]
 ttrpc = ["dep:ttrpc", "tokio/signal", "protos/ttrpc"]

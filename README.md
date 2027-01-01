@@ -80,6 +80,11 @@ Data Hub. `offline_fs_kbc` is always built. To build without `cc_kbc`, set
 make build TEE_PLATFORM=$(TEE_PLATFORM) ENABLE_KBS=false
 ```
 
+Set `PQC_EXPERIMENTAL=true` to let the Attestation Agent and the Confidential Data
+Hub use an ML-KEM-768 TEE key for KBS resources (experimental). It takes effect only
+when `tee_key_algorithm = "ML-KEM-768+A192KW"` is set in the Attestation Agent
+configuration, and KBS must be built with `PQC_EXPERIMENTAL=true` as well.
+
 ### Optional build parameters
 
 The ttRPC and gRPC protos can be updated via run

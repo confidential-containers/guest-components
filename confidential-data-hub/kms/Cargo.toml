@@ -57,3 +57,4 @@ aliyun = [
 ]
 aws = ["aws-sdk-kms", "aws-sdk-secretsmanager"]
 kbs = ["kbs_protocol"]
+pqc-experimental = ["kbs_protocol?/pqc-experimental"]

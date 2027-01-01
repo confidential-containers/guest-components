@@ -66,6 +66,9 @@ token = []
 # KBS Token
 kbs = ["kbs_protocol/background_check", "token"]
 
+# Allow `tee_key_algorithm = "ML-KEM-768+A192KW"` for the KBS token. Experimental.
+pqc-experimental = ["kbs_protocol?/pqc-experimental"]
+
 # CoCoAS Attestation Token
 coco_as = ["reqwest", "token"]
 

@@ -6,6 +6,8 @@ url = "http://127.0.0.1:8000"
 [token_configs.kbs]
 url = "https://127.0.0.1:8080"
 tee_key_algorithm = "ECDH-ES+A256KW-P256"
+# Post-quantum, experimental. AA, CDH and KBS must all be built with `pqc-experimental`.
+# tee_key_algorithm = "ML-KEM-768+A192KW"
 # The hint that KBS resolves to the attestation policies that evaluate this guest's
 # evidence. Empty by default, which leaves the selection to KBS. The accepted
 # values are specific to a KBS deployment and an unknown id is rejected.

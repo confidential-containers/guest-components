@@ -4229,6 +4229,7 @@ version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "84ca78b66f46050d49fa21693ae8adab2081d8101b65d8067316b6b70b64a0d1"
 dependencies = [
+ "const-oid 0.10.2",
  "hybrid-array",
  "kem",
  "module-lattice",
