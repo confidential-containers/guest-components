@@ -1571,6 +1571,7 @@ dependencies = [
  "jose-jwa",
  "jose-jwk",
  "jose-jws",
+ "kbs_protocol",
  "kms",
  "nix 0.31.3",
  "p256",
