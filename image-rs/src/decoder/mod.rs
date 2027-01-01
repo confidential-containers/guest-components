@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::io;
+use std::str::FromStr;
 
 use oci_client::manifest;
 use oci_spec::image::MediaType;
@@ -106,6 +107,14 @@ where
     let mut decoder = zstd::Decoder::new(input)?;
     io::copy(&mut decoder, output)?;
     Ok(())
+}
+
+impl FromStr for Compression {
+    type Err = DecodeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
+    }
 }
 
 impl TryFrom<&str> for Compression {
@@ -310,7 +319,7 @@ mod tests {
         for (i, d) in tests.iter().enumerate() {
             let msg = format!("test[{i}]: {d:?}");
 
-            let result = Compression::try_from(d.media_type_str);
+            let result = d.media_type_str.parse::<Compression>();
 
             let msg = format!("{msg}: result: {result:?}");
 

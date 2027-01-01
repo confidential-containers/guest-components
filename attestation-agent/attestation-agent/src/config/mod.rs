@@ -123,6 +123,11 @@ impl TokenConfigs {
     }
 }
 
+#[allow(
+    unknown_lints,
+    clippy::try_from_instead_of_from_str,
+    reason = "This loads a file by path instead of parsing the input as configuration text"
+)]
 impl TryFrom<&str> for Config {
     type Error = config::ConfigError;
     fn try_from(config_path: &str) -> Result<Self, Self::Error> {

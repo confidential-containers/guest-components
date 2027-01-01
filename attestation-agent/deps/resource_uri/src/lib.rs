@@ -7,6 +7,8 @@
 //! obtained from `get_resource` endpoint. Also, `kid` field in an
 //! [`super::AnnotationPacket`] of `decrypt_payload` should also follow this.
 
+use std::str::FromStr;
+
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -36,6 +38,14 @@ pub struct ResourcePluginPath {
     pub repo: String,
     pub r#type: String,
     pub tag: String,
+}
+
+impl FromStr for ResourceUri {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
+    }
 }
 
 impl TryFrom<&str> for ResourceUri {
@@ -282,6 +292,7 @@ mod tests {
         assert_eq!(url_from_string, url_from_resource);
 
         // Conversion to ResourceUri
+        assert_eq!(url.parse::<ResourceUri>().unwrap(), resource);
         let resource_from_url =
             ResourceUri::try_from(url_from_string).expect("failed to try from url");
         assert_eq!(resource_from_url, resource);
@@ -313,7 +324,7 @@ mod tests {
     #[case("kbs+:///repo/type/tag", "requires a plugin name")]
     fn test_invalid_scheme(#[case] uri: &str, #[case] error: &str) {
         let result = ResourceUri::try_from(uri);
-        assert!(result.is_err());
+        assert_eq!(uri.parse::<ResourceUri>(), result);
         assert!(result.unwrap_err().contains(error));
     }
 
