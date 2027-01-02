@@ -20,6 +20,7 @@ kbs-types.workspace = true
 protos = { path = "../../protos", default-features = false, optional = true }
 reqwest = { workspace = true, default-features = false, features = [
     "cookies",
+    "http2",
     "json",
     "native-tls",
 ] }
