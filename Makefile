@@ -11,6 +11,9 @@ ATTESTER ?=
 # Enable the `kbs` cargo feature (cc_kbc / CoCo KBS). offline_fs_kbc is always built.
 ENABLE_KBS ?= true
 
+# Build AA and CDH with the experimental ML-KEM key wrap for KBS resources.
+PQC_EXPERIMENTAL ?= false
+
 ifeq ($(ARCH), ppc64le)
   ARCH=powerpc64le
 endif
@@ -64,11 +67,11 @@ build: $(CDH_BINARY) $(ASR_BINARY) $(AA_BINARY)
 
 $(CDH_BINARY):
 	@echo build $(CDH) for $(TEE_PLATFORM)
-	cd $(CDH) && $(MAKE) ENABLE_KBS=$(ENABLE_KBS) ARCH=$(ARCH) LIBC=$(LIBC)
+	cd $(CDH) && $(MAKE) ENABLE_KBS=$(ENABLE_KBS) PQC_EXPERIMENTAL=$(PQC_EXPERIMENTAL) ARCH=$(ARCH) LIBC=$(LIBC)
 
 $(AA_BINARY):
 	@echo build $(AA) for $(TEE_PLATFORM)
-	cd $(AA) && $(MAKE) ttrpc=true ARCH=$(ARCH) LIBC=$(LIBC) ATTESTER=$(ATTESTER)
+	cd $(AA) && $(MAKE) ttrpc=true PQC_EXPERIMENTAL=$(PQC_EXPERIMENTAL) ARCH=$(ARCH) LIBC=$(LIBC) ATTESTER=$(ATTESTER)
 
 $(ASR_BINARY):
 	@echo build $(ASR) for $(TEE_PLATFORM)

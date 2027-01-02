@@ -22,6 +22,7 @@ LIBC ?= gnu
 ttrpc ?=
 grpc ?=
 DESTDIR ?= $(PREFIX)/bin
+PQC_EXPERIMENTAL ?= false
 RUSTFLAGS_ARGS ?=
 binary ?=
 binary_name ?=
@@ -60,6 +61,11 @@ else
     AA_CHECK_FEATURES := kbs,coco_as,bin,ttrpc,grpc,$(ATTESTER)
     ATTESTER_PKG_FEATURES := $(ATTESTER),bin
     KBS_PROTOCOL_FEATURES := background_check,passport,$(ATTESTER),bin,aa_ttrpc,pqc-experimental
+endif
+AA_CHECK_FEATURES := $(AA_CHECK_FEATURES),pqc-experimental
+
+ifeq ($(PQC_EXPERIMENTAL), true)
+    AA_FEATURES := $(AA_FEATURES),pqc-experimental
 endif
 
 ifeq ($(LIBC), musl)

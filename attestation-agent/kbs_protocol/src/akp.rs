@@ -20,8 +20,13 @@ use aes_kw::{KeyInit, KwAes192};
 use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kbs_types::TeePubKey;
-use ml_kem::{Decapsulate, DecapsulationKey, EncapsulationKey, Kem, MlKem768, kem::KeyExport};
+use ml_kem::{
+    Decapsulate, DecapsulationKey, EncapsulationKey, Kem, MlKem768,
+    kem::KeyExport,
+    pkcs8::{DecodePrivateKey, EncodePrivateKey},
+};
 use sha3_kmac::Kmac256;
+use zeroize::Zeroizing;
 
 /// `kty` value for the Algorithm Key Pair (AKP) key type per
 /// draft-ietf-jose-pqc-kem-05 §10.
@@ -63,6 +68,23 @@ impl AkpKeyPair {
             encap_key,
             decap_key,
         }
+    }
+
+    /// Serialize the private key as PKCS#8 PEM, in the seed form of RFC 9935.
+    pub fn to_pkcs8_pem(&self) -> Result<Zeroizing<String>> {
+        self.decap_key
+            .to_pkcs8_pem(Default::default())
+            .map_err(|e| anyhow!("serialize ML-KEM-768 private key failed: {e}"))
+    }
+
+    /// Load a keypair from the PEM written by [`Self::to_pkcs8_pem`].
+    pub fn from_pkcs8_pem(pem: &str) -> Result<Self> {
+        let decap_key = DecapsulationKey::<MlKem768>::from_pkcs8_pem(pem)
+            .map_err(|e| anyhow!("parse ML-KEM-768 private key failed: {e}"))?;
+        Ok(Self {
+            encap_key: decap_key.encapsulation_key().clone(),
+            decap_key,
+        })
     }
 
     /// Raw encapsulation-key bytes (1184 bytes for ML-KEM-768) suitable for

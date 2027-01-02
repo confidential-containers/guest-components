@@ -34,6 +34,7 @@ endif
 ENABLE_KBS ?= true
 # Cloud KMS plugins (aliyun/aws). Empty or "none" means no cloud KMS.
 KMS_PROVIDER ?= none
+PQC_EXPERIMENTAL ?= false
 DESTDIR ?= $(PREFIX)/bin
 RUSTFLAGS_ARGS ?=
 features ?=
@@ -60,6 +61,10 @@ endif
 
 ifneq ($(filter-out none,$(KMS_PROVIDER)),)
     features += $(KMS_PROVIDER)
+endif
+
+ifeq ($(PQC_EXPERIMENTAL), true)
+    features += pqc-experimental
 endif
 
 ifeq ($(LIBC), musl)
@@ -116,7 +121,7 @@ lint:
 	cargo clippy -p kms -p confidential-data-hub --all-targets --features aws -- -D warnings
 
 test:
-	cargo test --features kbs,aliyun,bin -p kms -p confidential-data-hub -- --nocapture
+	cargo test --features kbs,aliyun,bin,pqc-experimental -p kms -p confidential-data-hub -- --nocapture
 
 install: 
 	install -D -m0755 $(TARGET) $(DESTDIR)/$(BIN_NAME)
