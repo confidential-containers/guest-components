@@ -10,7 +10,9 @@ use crypto::WrapType;
 use kms::ProviderSettings;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zeroize::Zeroizing;
+use tracing::warn;
+
+use crate::key_resolver::{KeyResolver, KeyResolverError, UnwrapParams};
 
 pub type Result<T> = std::result::Result<T, EnvelopeError>;
 
@@ -23,12 +25,8 @@ pub enum EnvelopeError {
         context: &'static str,
     },
 
-    #[error("kms interface when {context}")]
-    KmsError {
-        #[source]
-        source: kms::Error,
-        context: &'static str,
-    },
+    #[error("resolve envelope key failed")]
+    KeyResolver(#[from] KeyResolverError),
 
     #[error("decrypt envelope")]
     Decrypt(#[from] anyhow::Error),
@@ -62,7 +60,11 @@ pub struct EnvelopeSecret {
     /// decryptor driver of the secret
     pub provider: String,
 
-    /// extra information to create a client
+    /// **To be Deprecated**.
+    ///
+    /// KMS client construction parameters come from the `[kms]` section of the CDH config.
+    /// A non-empty value here is ignored with a warning.
+    #[serde(default)]
     pub provider_settings: ProviderSettings,
 
     /// KMS specific fields to locate the Key inside KMS
@@ -70,29 +72,24 @@ pub struct EnvelopeSecret {
 }
 
 impl EnvelopeSecret {
-    pub(crate) async fn unseal(&self) -> Result<Vec<u8>> {
-        // get encryption key
-        let enc_dek = STANDARD.decode(&self.encrypted_key).map_err(|e| {
-            EnvelopeError::Base64DecodeFailed {
-                context: "decode `encrypted_key`",
-                source: e,
-            }
-        })?;
-        let mut provider = kms::new_decryptor(&self.provider, self.provider_settings.clone())
-            .await
-            .map_err(|e| EnvelopeError::KmsError {
-                context: "create KMS provider",
-                source: e,
-            })?;
-        let dek = Zeroizing::new(
-            provider
-                .decrypt(&enc_dek, &self.key_id, &self.annotations)
-                .await
-                .map_err(|e| EnvelopeError::KmsError {
-                    context: "decrypt encryption key",
-                    source: e,
-                })?,
-        );
+    pub(crate) async fn unseal(&self, key_resolver: &KeyResolver) -> Result<Vec<u8>> {
+        if !self.provider_settings.is_empty() {
+            warn!(
+                "`provider_settings` in the sealed secret is ignored. KMS client settings come from the `[kms]` section of the CDH config"
+            );
+        }
+        key_resolver.warn_if_kms_provider_mismatch(&self.provider);
+
+        let dek = key_resolver
+            .unwrap_key(
+                &format!("kms://{}", self.key_id),
+                &self.encrypted_key,
+                UnwrapParams {
+                    annotations: self.annotations.clone(),
+                    ..Default::default()
+                },
+            )
+            .await?;
 
         // get plaintext of secret
         let iv = STANDARD

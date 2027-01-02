@@ -5,6 +5,8 @@
 
 use thiserror::Error;
 
+use crate::storage::volume_type::KeyError;
+
 pub type Result<T> = std::result::Result<T, BlockDeviceError>;
 
 #[derive(Error, Debug)]
@@ -24,14 +26,8 @@ pub enum BlockDeviceError {
     #[error("Failed to serialize or deserialize JSON: {0}")]
     SerdeError(#[from] serde_json::Error),
 
-    #[error("The scheme of the key uri should be `kbs`, `file` or `sealed`")]
-    IllegalKeyScheme,
-
-    #[error("Failed to get key: {source}")]
-    GetKeyFailed {
-        #[source]
-        source: anyhow::Error,
-    },
+    #[error("Failed to get key: {0}")]
+    GetKeyFailed(#[from] KeyError),
 
     #[error("Error when doing luks2 operation: {source}")]
     Luks2Error {

@@ -25,6 +25,10 @@ Confidential Data Hub.
 [coco-keyprovider](attestation-agent/coco_keyprovider/)
 CoCo Keyprovider. Used to encrypt the container images.
 
+## Architecture
+
+![](docs/Architecture.svg)
+
 ## Tools
 
 [secret-cli](confidential-data-hub/docs/SEALED_SECRET.md)
